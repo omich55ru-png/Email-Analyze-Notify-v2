@@ -1,0 +1,421 @@
+{
+  "name": "KB: Retrieve v2",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## KB: Retrieve v2\n**Вход:** `searchQuery` (string), `equipment` (array), `orgs` (array), `passthrough` (object)\n**Выход:** `{ contextBlock, kbHits, kbUsed, kbDegraded, passthrough }` + binary\nЕсли запроса нет и ключей нет — поиск не выполняется вовсе. При падении embedding/поиска: kbDegraded=true, контекст пустой, вызывающий workflow продолжает работу и помечает сообщение.",
+        "height": 200,
+        "width": 600,
+        "color": 5
+      },
+      "id": "b44b231e-7795-4969-86bc-e306c871f89c",
+      "name": "Sticky: Контракт",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "searchQuery"
+            },
+            {
+              "name": "equipment",
+              "type": "array"
+            },
+            {
+              "name": "orgs",
+              "type": "array"
+            },
+            {
+              "name": "mode"
+            },
+            {
+              "name": "exclude_uids",
+              "type": "array"
+            },
+            {
+              "name": "exclude_equipment",
+              "type": "array"
+            },
+            {
+              "name": "exclude_thread"
+            },
+            {
+              "name": "exclude_names",
+              "type": "array"
+            },
+            {
+              "name": "passthrough",
+              "type": "object"
+            },
+            {
+              "name": "components",
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "id": "48d8e938-f3f2-4d3a-a15a-e24f7b8df8a1",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        32,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inp = $input.first().json;\n\nfunction toArr(v) {\n  if (Array.isArray(v)) return v.filter(Boolean);\n  if (typeof v === 'string' && v.trim()) {\n    try { const p = JSON.parse(v); return Array.isArray(p) ? p.filter(Boolean) : [v]; }\n    catch (e) { return [v]; }\n  }\n  return [];\n}\n\nconst searchQuery = String(inp.searchQuery || '').trim();\nconst equipment = toArr(inp.equipment);\nconst orgs = toArr(inp.orgs);\nconst excludeEquipment = toArr(inp.exclude_equipment);\nconst excludeUids = toArr(inp.exclude_uids);\nconst excludeThread = String(inp.exclude_thread || '').trim();\nconst excludeNames = toArr(inp.exclude_names);\nconst retroMode = String(inp.mode || '') === 'retro';\nconst components = toArr(inp.components);\nconst should = [\n  ...equipment.map((n) => ({ key: 'equipment', match: { value: n } })),\n  ...(retroMode ? [] : orgs.map((o) => ({ key: 'orgs', match: { value: o } }))),\n];\n\n// Применяем одни и те же исключения к векторному и метаданному поиску.\nconst mustNot = [{ key: 'source_type', match: { value: 'analysis' } }];\nif (excludeUids.length) mustNot.push({ key: 'source_uid', match: { any: excludeUids } });\nif (excludeThread) mustNot.push({ key: 'thread_id', match: { value: excludeThread } });\nif (excludeNames.length) mustNot.push({ key: 'source_name', match: { any: excludeNames } });\nif (excludeEquipment.length) mustNot.push({ key: 'equipment', match: { any: excludeEquipment } });\nconst commonFilter = {\n  must: [{ key: 'access_level', match: { value: 'service_dept' } }],\n  must_not: mustNot,\n};\nconst searchBody = {\n  filter: { ...commonFilter, ...(should.length ? { should } : {}) },\n  limit: 20,\n  with_payload: true,\n  with_vector: false,\n};\nreturn [{\n  json: {\n    searchQuery, searchBody, vectorFilter: commonFilter, retroMode, equipment, components,\n    hasQuery: searchQuery.length > 3,\n    hasKeys: should.length > 0,\n    passthrough: inp.passthrough || {},\n  },\n  binary: $input.first().binary || {},\n}];\n"
+      },
+      "id": "1c9ec9f0-fc57-4f03-bc97-bc49425b5a7d",
+      "name": "Code: Normalize Inputs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "8a9fb9e5-bab6-40ff-8807-15ab193d2ef8",
+              "leftValue": "={{ $json.hasQuery === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "83ff41da-3f30-4817-97e0-7c4374d701e1",
+      "name": "IF: Has Query",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        512,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/embeddings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  model: 'qwen/qwen3-embedding-8b',\n  input: $json.searchQuery\n} }}",
+        "options": {
+          "proxy": "={{ $env.HTTP_PROXY_URL || 'http://<PROXY_HOST>:<PORT>' }}",
+          "timeout": 60000
+        }
+      },
+      "id": "1e9545e6-6322-433d-9a94-964e6e084fdf",
+      "name": "KB: Get Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        752,
+        240
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<CREDENTIAL_ID>",
+          "name": "<CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const emb = $input.first().json;\nconst base = $('Code: Normalize Inputs').first().json;\nconst vector = emb?.data?.[0]?.embedding;\nconst ok = Array.isArray(vector) && vector.length > 0;\nconst vectorSearchBody = ok ? {\n  vector,\n  // Берём больше кандидатов: после смысловой проверки часть отсеется.\n  limit: 12,\n  with_payload: true,\n  with_vector: false,\n  score_threshold: base.retroMode ? 0.62 : 0.72, // retro: прецеденты ближе к 0.62–0.7\n  filter: base.vectorFilter,\n} : null;\nreturn [{ json: { ...base, vector: ok ? vector : null, vectorSearchBody, kbDegraded: !ok } }];\n"
+      },
+      "id": "c64b9450-08ea-42e9-addf-11ca08c229d7",
+      "name": "Code: Check Embedding",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "fbf0e84c-eac9-4352-b190-dae6d31675c9",
+              "leftValue": "={{ $json.vector !== null && $json.vector !== undefined }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5a65a9a8-2eb8-49b8-b6f5-65f8a111c3c3",
+      "name": "IF: Vector OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1232,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/smm_knowledge/points/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.vectorSearchBody }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "e4d7abb3-ea8b-41f3-9c45-bc7f9ae8ec38",
+      "name": "KB: Vector Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1472,
+        128
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "582e4133-7507-4c41-b182-760cee8aaac3",
+              "leftValue": "={{ $json.hasKeys === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e5685d93-8eec-40f3-b5f7-12237a181c98",
+      "name": "IF: Has Keys",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1712,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://qdrant:6333/collections/smm_knowledge/points/scroll",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Code: Normalize Inputs').first().json.searchBody) }}",
+        "options": {}
+      },
+      "id": "1eb2314a-a7d9-4822-9129-9b509b2a487d",
+      "name": "KB: Keys Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1952,
+        272
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Смысловой отбор: не показываем записи только из-за подписи или общих слов.\nconst base = $('Code: Normalize Inputs').first().json;\nconst retro = base.retroMode === true;\nlet vectorHits = [];\nlet vectorOk = false;\ntry {\n  const r = $('KB: Vector Search').first().json;\n  if (Array.isArray(r?.result)) { vectorHits = r.result; vectorOk = true; }\n} catch (e) {}\nlet keyHits = [];\ntry {\n  const r = $('KB: Keys Search').first().json;\n  keyHits = (r?.result && r.result.points) || [];\n} catch (e) {}\nlet embDegraded = false;\nlet embHadVector = false;\ntry {\n  const c = $('Code: Check Embedding').first().json;\n  embDegraded = Boolean(c.kbDegraded);\n  embHadVector = c.vector !== null && c.vector !== undefined;\n} catch (e) {}\nconst degraded = embDegraded || (base.hasQuery && embHadVector && !vectorOk);\nconst keyIds = new Set(keyHits.map((h) => h.id));\nconst seenIds = new Set();\nconst seenSrc = new Set();\nconst candidates = [];\nfor (const h of [...vectorHits, ...keyHits]) {\n  const p = h?.payload || {};\n  const uid = p.source_uid || p.sourceid || '';\n  if (seenIds.has(h.id) || (uid && seenSrc.has(uid))) continue;\n  seenIds.add(h.id);\n  if (uid) seenSrc.add(uid);\n  candidates.push(h);\n}\nconst STOP = new Set(('это этот эта эти того того же для при про как что где когда было были быть если или либо также очень чтобы письмо письма писем вложении вложение файл файла файле отправил направил вам вас меня меняем с уважением добрый день здравствуйте спасибо пожалуйста сообщаем сообщить направляю направляем во вложении прикрепляю приложении').split(/\\s+/));\nfunction tokens(s) {\n  return String(s || '').toLowerCase().replace(/ё/g, 'е').match(/[а-яa-z0-9]{4,}/g)?.filter((x) => !STOP.has(x)) || [];\n}\nconst queryTokens = [...new Set(tokens(base.searchQuery))];\n// retro: фрагмент обязан содержать сам узел (тормоз, нагреватель и т.д.)\nconst compTokens = retro ? [...new Set((Array.isArray(base.components) ? base.components : []).flatMap((c) => tokens(c)))] : [];\nconst hasComp = (s) => { const st = tokens(s); return compTokens.some((c) => st.some((v) => stemMatch(c, v))); };\nfunction stemMatch(a, b) {\n  if (a === b) return true;\n  const min = Math.min(a.length, b.length);\n  return min >= 6 && a.slice(0, 6) === b.slice(0, 6);\n}\nconst boilerplate = /(для вас письмо во вложении|с уважением|добрый день|хорошего дня|конфиденциальн|данное сообщение|тел\\.?\\s*раб|телефон|отправлено с|sent from|best regards|kind regards|уважением,?\\s*[а-яё]+)$/i;\nconst decodeEnt = (s) => String(s || '')\n  .replace(/&#(\\d+);/g, (m, n) => String.fromCharCode(Number(n)))\n  .replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCharCode(parseInt(n, 16)))\n  .replace(/&laquo;/g, '«').replace(/&raquo;/g, '»').replace(/&quot;/g, '\"')\n  .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');\nfunction junk(s) {\n  if (/\\{[A-ZА-ЯЁ_]+\\}/.test(s)) return true; // плейсхолдеры обезличивания\n  if (/[\\u3400-\\u9fff]/.test(s)) return true; // иероглифы (шапки китайских писем)\n  if (/^(from|sent|to|cc|subject|от|кому|копия|тема|отправлено)\\s*:/i.test(s)) return true;\n  if (/(инн|кпп|бик|огрн|р\\/с|к\\/с)\\s*\\d/i.test(s)) return true;\n  if (/(@|https?:\\/\\/|www\\.)/i.test(s)) return true;\n  if (/(тел|моб|факс)\\.?\\S*\\s*[+(]?\\d/i.test(s)) return true;\n  const letters = s.replace(/[^A-Za-zА-Яа-яЁё]/g, '');\n  if (letters.length > 10 && (s.replace(/[^A-ZА-ЯЁ]/g, '').length / letters.length) > 0.7) return true; // шапка капсом\n  return false;\n}\nfunction getEvidence(raw) {\n  const text = decodeEnt(raw).replace(/\\r/g, '\\n').replace(/[ \\t]+/g, ' ').trim();\n  if (!text) return { text: '', overlap: 0 };\n  const parts = text.split(/(?<=[.!?])\\s+|\\n+/).map((s) => s.trim()).filter((s) => s.length >= 30 && !boilerplate.test(s) && !junk(s));\n  const usable = parts.length ? parts : (text.length >= 30 && !boilerplate.test(text) && !junk(text) ? [text] : []);\n  let best = { text: '', overlap: 0 };\n  for (const sentence of usable) {\n    if (compTokens.length && !hasComp(sentence)) continue;\n    const st = new Set(tokens(sentence));\n    const overlap = queryTokens.filter((t) => [...st].some((v) => stemMatch(t, v))).length;\n    if (overlap > best.overlap) best = { text: sentence, overlap };\n  }\n  return { text: best.text.slice(0, 280), overlap: best.overlap };\n}\nconst ranked = candidates.map((r, order) => {\n  const p = r.payload || {};\n  const evidence = getEvidence(p.text);\n  const score = typeof r.score === 'number' ? r.score : null;\n  // Для векторного кандидата нужны минимум два смысловых совпадения,\n  // либо одно достаточно конкретное длинное совпадение. Так подпись не пройдёт.\n  const evidenceTokens = tokens(evidence.text);\n  const hasSpecificOverlap = queryTokens.some((q) => q.length >= 8 && [...evidenceTokens].some((v) => stemMatch(q, v)));\n  const relevant = Boolean(evidence.text) && (evidence.overlap >= 2 || hasSpecificOverlap);\n  return { r, p, evidence, score, order, relevant };\n}).filter((x) => x.relevant);\nranked.sort((a, b) => {\n  const as = a.score ?? -1; const bs = b.score ?? -1;\n  return bs - as || a.order - b.order;\n});\nconst curEq = (Array.isArray(base.equipment) ? base.equipment : []).map(String);\nconst cleanName = (n) => decodeEnt(n).replace(/^\\s*((re|fw|fwd)\\s*:\\s*)+/i, '').trim().toLowerCase();\nconst isSame = (p) => (Array.isArray(p.equipment) && p.equipment.some((e) => curEq.includes(String(e))))\n  || curEq.some((e) => e.length >= 6 && String(p.text || '').includes(e)); // запасной признак: номер крана в тексте\nconst dateOf = (p) => String(p.date || '').slice(0, 10);\n// Событие = письма с одинаковой темой и датой считаем одним\nconst events = new Map();\nfor (const x of ranked) {\n  const key = (isSame(x.p) ? 'S' : 'O') + '|' + cleanName(x.p.source_name || x.p.sourcename) + '|' + dateOf(x.p);\n  if (!events.has(key)) events.set(key, { ...x, same: isSame(x.p) });\n}\nconst allEv = [...events.values()];\nconst byDate = (a, b) => dateOf(b.p).localeCompare(dateOf(a.p)) || (b.score ?? -1) - (a.score ?? -1);\nconst sameEv = allEv.filter((x) => x.same).sort(byDate);\nconst otherEv = allEv.filter((x) => !x.same).sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || byDate(a, b));\nconst results = [...sameEv.slice(0, 3), ...otherEv.slice(0, 3)];\nconst kbGroups = { same: sameEv.length, other: otherEv.length, equipment: curEq };\nconst kbSources = results.map(({ r, p, evidence, score, same }) => ({\n  name: decodeEnt(p.source_name || p.sourcename || 'без названия'),\n  date: dateOf(p),\n  type: p.source_type || '',\n  equipment: Array.isArray(p.equipment) ? p.equipment.join(', ') : '',\n  score: score === null ? null : Math.round(score * 100) / 100,\n  exact: keyIds.has(r.id),\n  group: same ? 'same' : 'other',\n  snippet: evidence.text,\n}));\nlet contextBlock = '';\nif (results.length) {\n  const items = results.map(({ r, p, evidence, same }, i) => {\n    const sourceId = p.source_uid || p.sourceid || 'kb-' + (i + 1);\n    const name = decodeEnt(p.source_name || p.sourcename || 'без названия');\n    const equip = Array.isArray(p.equipment) && p.equipment.length ? ', оборудование ' + p.equipment.join('/') : '';\n    const head = '[Источник ' + (i + 1) + ' (' + (same ? 'тот же кран' : 'другое оборудование') + '): ' + sourceId + ' — ' + name + equip + (p.date ? ', ' + p.date : '') + ']';\n    return head + '\\nПодтверждающий фрагмент: ' + evidence.text;\n  }).join('\\n\\n');\n  const title = retro ? 'Похожие по смыслу случаи из базы знаний:' : 'Связанные по смыслу факты и документы из базы знаний:';\n  const rules = 'Используй источник только если подтверждающий фрагмент действительно относится к теме и фактам письма. Общая подпись, приветствие, фраза «письмо во вложении», совпадение только по организации или оборудованию не являются смысловой связью. Если подходящей связи нет — не упоминай источник. Не переноси статусы, сроки и поручения из источников в текущую переписку. Количество событий и группировку (тот же кран / другое оборудование) не пересчитывай — их выводит система.';\n  contextBlock = '\\n\\n---\\n' + title + '\\n' + items + '\\n\\nПравила использования контекста:\\n- ' + rules;\n}\nreturn [{\n  json: {\n    contextBlock, kbHits: results.length, kbSources, kbGroups, kbUsed: results.length > 0,\n    kbDegraded: degraded, kbMode: retro ? 'retro' : 'classic',\n    passthrough: base.passthrough || {},\n  },\n  binary: $('Execute Workflow Trigger').first().binary || {},\n}];\n"
+      },
+      "id": "07c487b7-240e-4983-b42c-a220010b28b1",
+      "name": "Code: Build Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        368
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Inputs": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Query": {
+      "main": [
+        [
+          {
+            "node": "KB: Get Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Has Keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Get Embedding": {
+      "main": [
+        [
+          {
+            "node": "Code: Check Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Check Embedding": {
+      "main": [
+        [
+          {
+            "node": "IF: Vector OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Vector OK": {
+      "main": [
+        [
+          {
+            "node": "KB: Vector Search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Has Keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Vector Search": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Keys",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Keys": {
+      "main": [
+        [
+          {
+            "node": "KB: Keys Search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Build Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Keys Search": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "meta": {
+    "note": "sanitized export"
+  }
+}

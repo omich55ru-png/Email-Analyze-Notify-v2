@@ -1,0 +1,367 @@
+{
+  "name": "KB: Index v2",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## KB: Index v2\n**Вход:** text, source_type, source_uid, source_name, org, orgs (array), equipment (array), date, access_level, passthrough\n**Выход:** `{ indexed, reason, passthrough }`\nОтличия от старого RAG: Index Document: equipment и orgs — массивы (точный поиск по ключам заработает), date_ts (unix) для фильтров, id точки — детерминированный UUID из source_uid (повторная индексация = update, без дублей), текст <50 символов не индексируется.",
+        "height": 258,
+        "width": 640,
+        "color": 5
+      },
+      "id": "c4e99c06-d786-4b9a-a006-d0cd42726b52",
+      "name": "Sticky: Контракт",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "text"
+            },
+            {
+              "name": "source_type"
+            },
+            {
+              "name": "source_uid"
+            },
+            {
+              "name": "source_name"
+            },
+            {
+              "name": "org"
+            },
+            {
+              "name": "orgs",
+              "type": "array"
+            },
+            {
+              "name": "equipment",
+              "type": "array"
+            },
+            {
+              "name": "date"
+            },
+            {
+              "name": "access_level"
+            },
+            {
+              "name": "thread_id"
+            },
+            {
+              "name": "skip_index"
+            },
+            {
+              "name": "passthrough",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "id": "925cd15b-314b-45a9-a2dd-af8b8c376f8e",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        32,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inp = $input.first().json;\n\nfunction toArr(v) {\n  if (Array.isArray(v)) return v.filter(Boolean);\n  if (typeof v === 'string' && v.trim()) {\n    try { const p = JSON.parse(v); return Array.isArray(p) ? p.filter(Boolean) : [v]; }\n    catch (e) { return [v]; }\n  }\n  return [];\n}\n\nconst text = String(inp.text || '').trim();\nconst skipIndexFlag = inp.skip_index === true || String(inp.skip_index || '') === 'true';\nconst skipReason = text.length < 50 ? 'too_short' : (skipIndexFlag ? 'skip_index' : '');\nconst skip = skipReason !== '';\nconst dateTs = Date.parse(inp.date || '') || 0;\n\nconst payload = {\n  text: text.slice(0, 20000),\n  source_type: inp.source_type || 'email',\n  source_uid: String(inp.source_uid || `doc-${Date.now()}`),\n  source_name: inp.source_name || '',\n  org: inp.org || '',\n  orgs: toArr(inp.orgs),\n  equipment: toArr(inp.equipment),\n  access_level: inp.access_level || 'service_dept',\n  thread_id: String(inp.thread_id || ''),\n  date: inp.date || '',\n  date_ts: dateTs ? Math.floor(dateTs / 1000) : Math.floor(Date.now() / 1000),\n};\n\nreturn [{ json: { skip, skipReason, payload, embedInput: text.slice(0, 8000), passthrough: inp.passthrough || {} } }];\n"
+      },
+      "id": "6eb0c5ef-d4ca-4d3a-8168-07ba7a18da9c",
+      "name": "Code: Validate & Prep",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        272,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "cc0e4f54-e2e2-4193-82e4-28ed7dc1e835",
+              "leftValue": "={{ $json.skip === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e1ca1251-d1be-454b-8f2e-58e4cbd1ca20",
+      "name": "IF: Skip Index",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        512,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/embeddings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  model: 'qwen/qwen3-embedding-8b',\n  input: $json.embedInput\n} }}",
+        "options": {
+          "proxy": "={{ $env.HTTP_PROXY_URL || 'http://<PROXY_HOST>:<PORT>' }}",
+          "timeout": 60000
+        }
+      },
+      "id": "adbc2149-701c-451b-b484-9de60cbbb8d1",
+      "name": "KB: Get Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        752,
+        272
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<CREDENTIAL_ID>",
+          "name": "<CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Code: Validate & Prep').first().json;\nconst emb = $input.first().json;\nconst vector = emb?.data?.[0]?.embedding;\n\nfunction uuidFrom(str) {\n  const s = String(str);\n  const h = (seed) => { let x = seed >>> 0; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; } return x; };\n  const hex = (n) => n.toString(16).padStart(8, '0');\n  const a = hex(h(0x811c9dc5)); const b = hex(h(0x01000193)); const c = hex(h(0xdeadbeef)); const d = hex(h(0x41c6ce57));\n  const variant = (8 | (h(0x9e3779b9) & 3)).toString(16);\n  return `${a}-${b.slice(0, 4)}-5${c.slice(1, 4)}-${variant}${c.slice(5, 8)}-${d}${b.slice(4, 8)}`;\n}\n\nlet point = null;\nif (Array.isArray(vector) && vector.length) {\n  point = { id: uuidFrom(base.payload.source_uid), vector, payload: base.payload };\n}\n\nreturn [{ json: { point, passthrough: base.passthrough } }];\n"
+      },
+      "id": "2882b908-2352-4082-85c0-6f2e1c65f430",
+      "name": "Code: Make Point",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "2cc8f6c9-cf53-4eab-824e-deee3316bd7b",
+              "leftValue": "={{ $json.point !== null && $json.point !== undefined }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "99f9d596-f7a9-46ca-bec1-bdf2ac23f1d1",
+      "name": "IF: Point Ready",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1232,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "http://qdrant:6333/collections/smm_knowledge/points",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { points: [$json.point] } }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "0bdedc6a-28bf-4a29-ada0-d34050f3fccf",
+      "name": "KB: Upsert Point",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1472,
+        272
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst ok = resp?.status === 'ok' || resp?.result?.status === 'ok';\nlet pt = {};\ntry { pt = $('Code: Make Point').first().json.passthrough || {}; } catch (e) {}\nreturn [{ json: { indexed: ok, reason: ok ? '' : 'upsert_failed', passthrough: pt } }];\n"
+      },
+      "id": "510b5908-c32c-4459-a698-e3911bb0151a",
+      "name": "Code: Return Done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let pt = {};\ntry { pt = $('Code: Validate & Prep').first().json.passthrough || {}; } catch (e) {}\nreturn [{ json: { indexed: false, reason: 'embedding_failed', passthrough: pt } }];\n"
+      },
+      "id": "d07a64b5-b34e-40cb-a91f-49cea8e6655c",
+      "name": "Code: Return No Embedding",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let pt = {};\nlet rs = 'too_short';\ntry {\n  const v = $('Code: Validate & Prep').first().json;\n  pt = v.passthrough || {};\n  rs = v.skipReason || 'too_short';\n} catch (e) {}\nreturn [{ json: { indexed: false, reason: rs, passthrough: pt } }];\n"
+      },
+      "id": "7acf4906-9dcc-4c39-b640-e04d879b3e1a",
+      "name": "Code: Return Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        512
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code: Validate & Prep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Validate & Prep": {
+      "main": [
+        [
+          {
+            "node": "IF: Skip Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Skip Index": {
+      "main": [
+        [
+          {
+            "node": "Code: Return Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "KB: Get Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Get Embedding": {
+      "main": [
+        [
+          {
+            "node": "Code: Make Point",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Make Point": {
+      "main": [
+        [
+          {
+            "node": "IF: Point Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Point Ready": {
+      "main": [
+        [
+          {
+            "node": "KB: Upsert Point",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Return No Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Upsert Point": {
+      "main": [
+        [
+          {
+            "node": "Code: Return Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "meta": {
+    "note": "sanitized export"
+  }
+}

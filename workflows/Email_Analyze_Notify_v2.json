@@ -1,0 +1,2157 @@
+{
+  "name": "Email: Analyze & Notify v2",
+  "nodes": [
+    {
+      "parameters": {
+        "format": "resolved",
+        "options": {
+          "customEmailConfig": "[\"UNSEEN\"]",
+          "forceReconnect": 5,
+          "trackLastMessageId": true
+        }
+      },
+      "id": "55fc5d61-0518-44ff-8fab-7a5bb1c00404",
+      "name": "Email Trigger (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.1,
+      "position": [
+        48,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "imap": {
+          "id": "<CREDENTIAL_ID>",
+          "name": "<CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mailbox": "n8n",
+        "format": "resolved",
+        "options": {
+          "customEmailConfig": "[\"UNSEEN\"]",
+          "forceReconnect": 5,
+          "trackLastMessageId": true
+        }
+      },
+      "id": "a0549079-8708-422d-9102-e3f93682cf7c",
+      "name": "Email Trigger (IMAP) n8n",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.1,
+      "position": [
+        48,
+        1040
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "imap": {
+          "id": "<CREDENTIAL_ID>",
+          "name": "<CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Дедупликация по messageId + ранний фильтр мусора + сортировка по дате\nconst staticData = $getWorkflowStaticData('global');\nstaticData.processedIds = staticData.processedIds || {};\nconst processed = staticData.processedIds;\n//const MY_EMAILS = ['user@company.example'];\n\nfunction extractEmail(json) {\n  const raw = String(json.from?.text || json.from || '');\n  const m = raw.match(/<([^>]+)>/) || raw.match(/[^\\s<>\"']+@[^\\s<>\"']+\\.[^\\s<>\"']+/);\n  return (m ? (m[1] || m[0]) : '').trim().toLowerCase();\n}\nfunction messageIdOf(item) {\n  const j = item.json;\n  let id = j.messageId || j.headers?.['message-id'] || j.headers?.['Message-ID'] || j.id || j.uid;\n  if (!id) id = `${extractEmail(j)}|${j.subject || ''}|${j.date || j.internalDate || ''}`;\n  return String(id);\n}\nfunction isBulkOrAuto(json) {\n  const h = {}; const raw = json.headers || {};\n  for (const k of Object.keys(raw)) h[k.toLowerCase()] = String(raw[k]).toLowerCase();\n  if (h['auto-submitted'] && h['auto-submitted'] !== 'no') return 'auto-submitted';\n  if (h['list-unsubscribe']) return 'list-unsubscribe';\n  if (['bulk', 'list', 'junk'].includes(h['precedence'] || '')) return 'precedence';\n  const from = extractEmail(json);\n  if (/noreply|no-reply|donotreply|do-not-reply|mailer-daemon|postmaster/.test(from)) return 'system-sender';\n // if (MY_EMAILS.includes(from)) return 'own_message';\n  return '';\n}\n\nconst seen = new Set();\nconst kept = [];\nlet skipped = 0;\nfor (const item of $input.all()) {\n  const id = messageIdOf(item);\n  if (seen.has(id) || processed[id]) { skipped++; continue; }\n  const skipReason = isBulkOrAuto(item.json);\n  if (skipReason) { processed[id] = Date.now(); skipped++; continue; }\n  seen.add(id);\n  processed[id] = Date.now();\n  item.json.kbMessageId = id;\n  kept.push(item);\n}\nconst ids = Object.keys(processed);\nif (ids.length > 5000) {\n  ids.sort((a, b) => processed[a] - processed[b]);\n  for (const oldId of ids.slice(0, ids.length - 5000)) delete processed[oldId];\n}\nkept.sort((a, b) =>\n  Date.parse(a.json.date || a.json.internalDate || 0) - Date.parse(b.json.date || b.json.internalDate || 0));\nif (skipped) console.log(`Prefilter: пропущено ${skipped}, оставлено ${kept.length}`);\nreturn kept;\n"
+      },
+      "id": "2709beb7-e293-4f33-8e17-331167cd4ec0",
+      "name": "Code: Dedup & Prefilter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        928
+      ],
+      "notes": "Дедуп по messageId (staticData) + фильтр рассылок/своих писем + сортировка по дате"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// =================== КОНФИГ (править здесь) ===================\nconst CONFIG = {\n  myEmails: ['user@company.example'],\n  maxAttachments: 15,\n  maxPdfBytes: 30 * 1024 * 1024,\n  domainMap: {\n    'company.example': 'ЗАО \"СММ\"',\n    'tmtp.ru': 'АО \"ТМТП\"',\n    'tmpt.ru': 'АО \"ТМТП\"',\n    'port.one': 'АО \"ППК\"',\n    'portalliance.ru': 'Портовый Альянс',\n    'port.example': 'АО \"Морской порт Санкт-Петербург\"',\n    'port2.example': 'БазисПорт',\n    'seafishport.ru': 'БазисПорт',\n    'mmtp.ru': 'АО \"ММТП\"',\n    'port-mmtp.ru': 'АО \"ММТП\"',\n    'nmtp.info': 'ПАО \"НМТП\"',\n    'ncsp.com': 'ПАО \"НМТП\"',\n    'flotnmtp.ru': 'ПАО \"НМТП\"',\n    'dvzzvezda.ru': 'АО ДВЗ Звезда',\n    'novotrans.com': 'Группа «Новотранс Актив»',\n  },\n  targetOcrEmails: ['user@company.example', 'user@port2.example', 'user@company.example', 'user@company.example', 'user@company.example'],\n  targetOcrDomains: ['nmtport.ru', 'nevametal.ru', 'almaz.spb.ru', 'tmtp.ru', 'port.example', 'novotrans.com', 'port.one', 'vostport.ru'],\n};\n\nconst STEM = '[\\\\p{L}\\\\p{N}_]*'; // \\w не покрывает кириллицу в unicode-режиме\n\n// Порядок важен: специфичные правила РАНЬШЕ общих\nconst ORG_RULES = [\n  { own: true, canonical: 'ООО \"СММ-ЭЛЕКТРО\"', patterns: ['СММ[-\\\\s]?ЭЛЕКТРО'] },\n  { own: true, canonical: 'ЗАО \"СММ\"', patterns: ['ЗАО\\\\s*[\"«»]?\\\\s*СММ\\\\s*[\"«»]?', 'СММ'] },\n  { canonical: 'АО \"ТМТП\"', patterns: ['АО\\\\s*[\"«»]?\\\\s*ТМТП\\\\s*[\"«»]?', 'Туапсинск[\\\\p{L}]*\\\\s+морск[\\\\p{L}]*\\\\s+торгов[\\\\p{L}]*\\\\s+порт[\\\\p{L}]*', 'ТМТП'] },\n  { canonical: 'АО \"ППК\"', patterns: ['Перв[\\\\p{L}]*\\\\s+Портов[\\\\p{L}]*\\\\s+Компани[\\\\p{L}]*', 'АО\\\\s*[\"«»]?\\\\s*ППК\\\\s*[\"«»]?', 'Port\\\\.?\\\\s*One', 'ППК'] },\n  { canonical: 'Портовый Альянс', patterns: ['Портов[\\\\p{L}]*\\\\s+Альянс[\\\\p{L}]*', 'Port\\\\s+Alliance'] },\n  { canonical: 'АО \"Морской порт Санкт-Петербург\"', patterns: ['Морск[\\\\p{L}]*\\\\s+порт[\\\\p{L}]*\\\\s+Санкт[-\\\\s]?Петербург[\\\\p{L}]*', 'Морпорт\\\\s+СПб', 'МП\\\\s+СПб'] },\n  { canonical: 'БазисПорт', patterns: ['Терминал[\\\\p{L}]*\\\\s+Морск[\\\\p{L}]*\\\\s+Рыбн[\\\\p{L}]*\\\\s+Порт[\\\\p{L}]*', 'Базис\\\\s*[-]?\\\\s*Порт', 'seafishport'] },\n  { canonical: 'АО \"ММТП\"', patterns: ['Мурманск[\\\\p{L}]*\\\\s+морск[\\\\p{L}]*\\\\s+торгов[\\\\p{L}]*\\\\s+порт[\\\\p{L}]*', 'ММТП'] },\n  { canonical: 'ПАО \"НМТП\"', patterns: ['Новороссийск[\\\\p{L}]*\\\\s+морск[\\\\p{L}]*\\\\s+торгов[\\\\p{L}]*\\\\s+порт[\\\\p{L}]*', 'НМТП'] },\n  { canonical: 'АО ДВЗ Звезда', patterns: ['ДВЗ\\\\s+Звезда'] },\n  { canonical: 'ООО \"ТТН\"', patterns: ['ООО\\\\s*[\"«»]?\\\\s*ТТН\\\\s*[\"«»]?', 'ТТН'] },\n  { canonical: 'ООО \"Новотранс Актив\"', patterns: ['Новотранс[\\\\s_-]*Актив', 'Новотранс', 'novotrans'] },\n];\n\n// =================== ЮНИКОДНЫЕ ГРАНИЦЫ СЛОВ ===================\nconst W = '[\\\\p{L}\\\\p{N}_]';\nfunction rx(body, flags = 'i') {\n  const f = flags.includes('u') ? flags : flags + 'u';\n  return new RegExp(`(?<!${W})(?:${body})(?!${W})`, f);\n}\nconst RE_ORG_BROAD = new RegExp(`(?<!${W})(ООО|ЗАО|АО|ПАО)\\\\s*[\"«]\\\\s*([^\"»\\\\n\\\\r,;]{2,50}?)\\\\s*[\"»]`, 'giu');\nconst RE_EQUIP = new RegExp(`(?<!${W})20\\\\d{5}(?!${W})`, 'gu');\nconst RE_SZ = /(СЗ|C3|CZ|СЗ)\\s*[-–—_]/i;\n\n// =================== ТЕКСТ ===================\nconst HTML_ENTITIES = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", laquo: '«', raquo: '»',\n  ldquo: '“', rdquo: '”', bdquo: '„', lsquo: '‘', rsquo: '’', mdash: '—', ndash: '–', hellip: '…',\n  shy: '', zwnj: '', zwj: '', copy: '©', reg: '®', trade: '™', deg: '°', numero: '№', times: '×', middot: '·', bull: '•' };\nfunction decodeEntity(m, e) {\n  const k = e.toLowerCase();\n  if (k[0] === '#') {\n    const code = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);\n    return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;\n  }\n  return Object.prototype.hasOwnProperty.call(HTML_ENTITIES, k) ? HTML_ENTITIES[k] : m;\n}\nfunction decodeEntities(text = '') {\n  return String(text).replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => decodeEntity(m, e));\n}\n\nfunction stripHtml(html = '') {\n  return String(html)\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<br\\s*\\/?>/gi, '\\n')\n    .replace(/<\\/p>/gi, '\\n')\n    .replace(/<\\/div>/gi, '\\n')\n    .replace(/<li[^>]*>/gi, '\\n- ')\n    .replace(/<[^>]+>/g, ' ')\n    .replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => decodeEntity(m, e))\n    .replace(/\\r/g, '')\n    .replace(/\\n\\s*\\n+/g, '\\n\\n')\n    .replace(/[ \\t]+/g, ' ')\n    .trim();\n}\n\nfunction cleanupText(text = '') {\n  const original = String(text);\n  const cleaned = original\n    .replace(/________________________________[\\s\\S]*/g, '')\n    .replace(/С уважением[\\s\\S]{0,1200}$/i, '')\n    .replace(/Best regards[\\s\\S]{0,1200}$/i, '')\n    .replace(/Kind regards[\\s\\S]{0,1200}$/i, '')\n    .replace(/This message .*? confidential[\\s\\S]{0,2000}$/i, '')\n    .replace(/Внимание!.*?данное сообщение/gi, '')\n    .replace(/\\n\\s*\\n+/g, '\\n\\n')\n    .trim();\n  if (cleaned.length < 200 && original.trim().length > cleaned.length) return original.trim();\n  return cleaned;\n}\n\nfunction normalizeBodyCandidate(value = '') {\n  return decodeEntities(String(value || ''))\n    .replace(/\\r/g, '')\n    .replace(/\\u00a0/g, ' ')\n    .replace(/^\\s+/, '')\n    .replace(/[ \\t]+\\n/g, '\\n')\n    .replace(/\\n[ \\t]+/g, '\\n')\n    .replace(/\\n\\s*\\n+/g, '\\n\\n')\n    .trim();\n}\n\nfunction extractBestText(item) {\n  const plain = [item.json.textPlain, item.json.text, item.json.body, item.json.bodyPlain,\n    item.json.message, item.json.content, item.json.description, item.json.snippet, item.json.preview]\n    .map((v) => normalizeBodyCandidate(v)).filter(Boolean);\n  if (plain.length) return plain.sort((a, b) => b.length - a.length)[0];\n  const html = [item.json.textHtml, item.json.html, item.json.bodyHtml, item.json.contentHtml]\n    .map((v) => (v ? normalizeBodyCandidate(stripHtml(v)) : '')).filter(Boolean);\n  return html.sort((a, b) => b.length - a.length)[0] || '';\n}\n\n// =================== КОНТАКТЫ ===================\nfunction parseContact(raw = '') {\n  const value = String(raw).trim();\n  if (!value) return { name: '', email: '' };\n  const match = value.match(/^(.*?)\\s*<([^>]+)>$/);\n  if (match) return { name: match[1].replace(/^\"|\"$/g, '').trim(), email: match[2].trim().toLowerCase() };\n  if (/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value)) return { name: '', email: value.toLowerCase() };\n  return { name: value, email: '' };\n}\n\nfunction normalizeEmailList(field) {\n  if (!field) return [];\n  const mapObj = (v) => ({ name: String(v.name || '').trim(), email: String(v.address || v.email || '').trim().toLowerCase() });\n  if (Array.isArray(field)) return field.map(mapObj).filter((v) => v.name || v.email);\n  if (typeof field === 'object' && Array.isArray(field.value)) return field.value.map(mapObj).filter((v) => v.name || v.email);\n  const str = typeof field === 'object' && field.text !== undefined ? String(field.text) : (typeof field === 'string' ? field : '');\n  return str.split(',').map((v) => parseContact(v)).filter((v) => v.name || v.email);\n}\n\nfunction normalizeSingleContact(field) {\n  return normalizeEmailList(field)[0] || { name: '', email: '' };\n}\n\nfunction shortenRussianName(name = '') {\n  const parts = String(name).replace(/\\s+/g, ' ').trim().split(' ').filter(Boolean);\n  const looksLikePerson = parts.length >= 2 && parts.length <= 3\n    && /^[А-ЯЁA-Z][а-яёa-z-]+$/.test(parts[0])\n    && /^[А-ЯЁA-Z][а-яёa-z-]+\\.?$/.test(parts[1])\n    && !rx('ООО|ЗАО|АО|ПАО').test(name);\n  return looksLikePerson ? `${parts[0]} ${parts[1]}` : (parts.join(' ') || '');\n}\n\nfunction formatContact(contact = {}) {\n  return contact.name ? shortenRussianName(contact.name) : (contact.email || '');\n}\nfunction formatContactList(list = []) {\n  return list.map((c) => formatContact(c)).filter(Boolean).join(', ');\n}\n\n// =================== ОРГАНИЗАЦИИ ===================\nfunction normalizeOrgName(name = '') {\n  const value = String(name).replace(/[«»]/g, '\"').replace(/\\s+/g, ' ').trim();\n  if (!value) return '';\n  for (const rule of ORG_RULES) {\n    for (const p of rule.patterns) {\n      if (rx(p).test(value)) return rule.canonical;\n    }\n  }\n  return value;\n}\n\nfunction isSMMOrg(org = '') {\n  const n = normalizeOrgName(org);\n  const rule = ORG_RULES.find((r) => r.canonical === n);\n  return Boolean(rule && rule.own);\n}\n\nfunction detectOrgFromEmail(email = '') {\n  const value = String(email).toLowerCase().trim();\n  if (!value || !value.includes('@')) return '';\n  const domain = value.split('@').pop();\n  return CONFIG.domainMap[domain] || '';\n}\n\nfunction detectOrgFromText(text = '') {\n  const value = String(text).trim();\n  if (!value) return '';\n  for (const rule of ORG_RULES) {\n    for (const p of rule.patterns) {\n      if (rx(p).test(value)) return rule.canonical;\n    }\n  }\n  const broad = value.match(new RegExp(RE_ORG_BROAD.source, 'iu'));\n  return broad ? normalizeOrgName(broad[0]) : '';\n}\n\nfunction detectOrg(contact = {}, subject = '', text = '') {\n  return detectOrgFromEmail(contact.email || '')\n    || detectOrgFromText(contact.name || '')\n    || detectOrgFromText(`${subject}\\n${text}`)\n    || '';\n}\n\nfunction detectMentionedOrgs(subject = '', text = '') {\n  const haystack = `${subject}\\n${text}`;\n  const result = [];\n  const broad = haystack.match(RE_ORG_BROAD) || [];\n  for (const m of broad) {\n    const n = normalizeOrgName(m);\n    if (n && !isSMMOrg(n)) result.push(n);\n  }\n  for (const rule of ORG_RULES) {\n    if (rule.own) continue;\n    for (const p of rule.patterns) {\n      if (rx(p).test(haystack)) { result.push(rule.canonical); break; }\n    }\n  }\n  return [...new Set(result)];\n}\n\nfunction uniqueNonSMMOrgs(orgs = []) {\n  const seen = new Set(); const result = [];\n  for (const org of orgs) {\n    const n = normalizeOrgName(org);\n    const key = n.toLowerCase();\n    if (n && !isSMMOrg(n) && !seen.has(key)) { seen.add(key); result.push(n); }\n  }\n  return result;\n}\n\n// =================== ВЛОЖЕНИЯ ===================\nfunction collectAttachments(item) {\n  let entries = [];\n  if (Array.isArray(item.json.attachments) && item.json.attachments.length) {\n    entries = item.json.attachments.map((a) => ({ fileName: a.filename || a.name || '', key: '' }));\n  } else if (item.binary) {\n    entries = Object.entries(item.binary).map(([key, b]) => {\n      let fileName = b.fileName || key;\n      if (fileName.length > 80 && !fileName.includes('.')) fileName = `attachment_${key}.${b.fileExtension || 'bin'}`;\n      return { fileName, key, size: Number(b.fileSize) || 0 };\n    });\n  }\n  const filtered = entries\n    .filter((e) => e.fileName)\n    .filter((e) => !/^image00\\d+/i.test(e.fileName))\n    .filter((e) => !/logo|signature|smime|winmail\\.dat/i.test(e.fileName));\n  const truncated = Math.max(0, filtered.length - CONFIG.maxAttachments);\n  return { list: filtered.slice(0, CONFIG.maxAttachments), truncated };\n}\n\nfunction classifyAttachments(fileNames = []) {\n  const result = { pdf: [], image: [], office: [], other: [] };\n  for (const name of fileNames) {\n    if (/\\.pdf$/i.test(name)) result.pdf.push(name);\n    else if (/\\.(png|jpg|jpeg|gif|bmp)$/i.test(name)) result.image.push(name);\n    else if (/\\.(docx?|xlsx?|pptx?)$/i.test(name)) result.office.push(name);\n    else result.other.push(name);\n  }\n  return result;\n}\n\n// =================== ДЕТЕКТОРЫ ===================\nfunction isSofronova(contact = {}) {\n  const name = String(contact.name || '').toLowerCase();\n  const email = String(contact.email || '').toLowerCase();\n  return /софронов/.test(name) || /sofronov/.test(name) || email.includes('sofronov');\n}\n\nfunction isTargetOcrSender(contact = {}) {\n  const email = String(contact.email || '').toLowerCase().trim();\n  if (!email) return false;\n  if (CONFIG.myEmails.includes(email)) return false;\n  if (CONFIG.targetOcrEmails.includes(email)) return true;\n  return CONFIG.targetOcrDomains.some((d) => email.endsWith(`@${d}`));\n}\n\nfunction hasMyEmail(list = []) {\n  return list.map((c) => String(c.email || '').toLowerCase().trim())\n    .some((e) => CONFIG.myEmails.includes(e));\n}\n\nconst WORK_STEMS = ['рекламац', 'дефект', 'сервисн', 'окраск', 'претенз',\n  'замечан', 'согласован', 'корроз', 'отслоен', 'оборудован', 'ремонт',\n  'заключен', 'витяз'].map((s) => s + STEM).concat([\n  `дефектн${STEM}\\\\s+ведомост${STEM}`,\n  `техническ${STEM}\\\\s+обслуживан${STEM}`,\n  `запасн${STEM}\\\\s+част${STEM}`,\n  `акты?\\\\s+(дефект${STEM}|освидетельств${STEM}|обследован${STEM}|выполнен${STEM}|сервис${STEM}|техничес${STEM})`,\n]);\nconst WORK_ABBR = ['ТО', 'ППР', 'ЗИП', 'ПК\\\\s?19[56]'];\nconst RE_WORK = rx(WORK_STEMS.join('|'), 'i');\nconst RE_WORK_CS = new RegExp(`(?<!${W})(${WORK_ABBR.join('|')})(?!${W})`, 'u');\n\nfunction detectWorkTopic(subject = '', text = '', attachments = []) {\n  const haystack = `${subject}\\n${text}\\n${attachments.join(' ')}`;\n  return RE_WORK.test(haystack) || RE_WORK_CS.test(haystack);\n}\n\nfunction detectWaitingOtherSide(subject = '', text = '') {\n  const haystack = `${subject}\\n${text}`.toLowerCase();\n  const markers = ['ожидание ответа', 'ждём ответ', 'ждем ответ', 'после получения', 'после поступления',\n    'предоставить фотографии', 'предоставить фото', 'направить фото', 'направить материалы',\n    'ожидаются материалы', 'запрошенных фотографий', 'запрошенных фото', 'запрошенных данных',\n    'ожидание рассмотрения', 'требуется рассмотрение'];\n  return markers.some((m) => haystack.includes(m));\n}\n\nfunction detectUrgency(subject = '', text = '') {\n  const haystack = `${subject}\\n${text}`.toLowerCase();\n  if (rx('срочн' + STEM).test(haystack) || rx('важно' + STEM).test(haystack) || /deadline/i.test(haystack)) return 'Высокая';\n  if (rx('до\\\\s+\\\\d{2}\\\\.\\\\d{2}\\\\.\\\\d{4}').test(haystack) || rx('в\\\\s+срок\\\\s+до').test(haystack)) return 'Средняя';\n  return 'Низкая';\n}\n\nfunction extractEquipment(text = '') {\n  return [...new Set(String(text).match(RE_EQUIP) || [])];\n}\n\nfunction threadKeyFor(json) {\n  const h = json.headers || {};\n  const refs = String(h.references || h['References'] || '').match(/<[^>]+>/g) || [];\n  const inReplyTo = (String(h['in-reply-to'] || h['In-Reply-To'] || '').match(/<[^>]+>/) || [''])[0];\n  if (refs.length) return 'ref:' + refs[0];\n  if (inReplyTo) return 'ref:' + inReplyTo;\n  const subj = String(json.subject || '')\n    .replace(/^((re|fwd?|отв|пересл)\\s*(\\[\\d+\\])?:\\s*)+/i, '').trim().toLowerCase();\n  return 'subj:' + (subj || (json.messageId || json.id || 'unknown'));\n}\n\n// =================== ПАРСИНГ ОДНОГО ПИСЬМА ===================\nconst item = $input.item;\nconst json = item.json;\n\nconst from = normalizeSingleContact(json.from);\nconst to = normalizeEmailList(json.to);\nconst cc = normalizeEmailList(json.cc);\nconst replyTo = normalizeEmailList(json.replyTo);\n\nconst subject = json.subject || 'без темы';\nconst date = json.date || json.internalDate || '';\nconst dateTs = Date.parse(date) || 0;\n\nlet cleanText = cleanupText(extractBestText(item) || 'текст пустой');\nif (cleanText.length > 20000) cleanText = cleanText.slice(0, 20000) + '\\n[…текст обрезан]';\n\nconst { list: attachEntries, truncated } = collectAttachments(item);\nconst attachments = attachEntries.map((e) => e.fileName);\nconst classifiedAttachments = classifyAttachments(attachments);\n\nconst isFromSofronovaF = isSofronova(from);\nconst isFromTarget = isTargetOcrSender(from);\nconst hasPdf = classifiedAttachments.pdf.length > 0;\n\nconst hasTopic15Slash = /(?:№\\s*)?15\\//i.test(subject);\nconst hasTopic15Underscore = /(?:№\\s*)?15_/i.test(subject);\nconst hasTopic15 = hasTopic15Slash || hasTopic15Underscore;\n\nconst szPdfFiles = classifiedAttachments.pdf.filter((fn) => RE_SZ.test(fn));\nconst hasSzPdf = szPdfFiles.length > 0;\n\nlet pdfAnalysisReason = '';\nif (hasPdf) {\n  if (isFromTarget) pdfAnalysisReason = `Целевой отправитель: ${from.email || from.name}`;\n  else if (isFromSofronovaF) pdfAnalysisReason = 'Письмо от <CLERK> + PDF';\n  else if (hasTopic15Slash) pdfAnalysisReason = 'Тема содержит 15/ + PDF';\n  else if (hasTopic15Underscore) pdfAnalysisReason = 'Тема содержит 15_ + PDF';\n  else if (hasSzPdf) pdfAnalysisReason = `PDF с СЗ-: ${szPdfFiles.join(', ')}`;\n}\n\nconst shouldAnalyzePdf = Boolean(hasPdf && (isFromTarget || isFromSofronovaF || hasTopic15 || hasSzPdf));\n\nconst email = {\n  from, to, cc, replyTo, subject, date, dateTs,\n  messageId: json.kbMessageId || '',\n  attachments,\n  attachmentsTruncated: truncated,\n  classifiedAttachments,\n  isFromSofronova: isFromSofronovaF,\n  isFromTargetOcrSender: isFromTarget,\n  hasPdf, hasTopic15Slash, hasTopic15Underscore, hasTopic15,\n  szPdfFiles, hasSzPdf, pdfAnalysisReason, shouldAnalyzePdf,\n  text: cleanText,\n  myInTo: hasMyEmail(to),\n  isSelfForward: CONFIG.myEmails.includes(String(from.email || '').toLowerCase())\n    && hasMyEmail(to) && /^\\s*(fw|fwd|пересл)\\s*:/i.test(subject),\n  myInCc: hasMyEmail(cc),\n  isWorkTopic: detectWorkTopic(subject, cleanText, attachments),\n  waitingOtherSide: detectWaitingOtherSide(subject, cleanText),\n  urgencyHint: detectUrgency(subject, cleanText),\n  fromOrg: detectOrg(from, subject, cleanText),\n  toOrgs: uniqueNonSMMOrgs(to.map((c) => detectOrg(c, subject, cleanText))),\n  ccOrgs: uniqueNonSMMOrgs(cc.map((c) => detectOrg(c, subject, cleanText))),\n  mentionedOrgs: uniqueNonSMMOrgs(detectMentionedOrgs(subject, cleanText)),\n  equipNumbers: extractEquipment(`${subject}\\n${cleanText}\\n${attachments.join(' ')}`),\n  threadKey: threadKeyFor(json),\n};\n\nreturn {\n  json: { email },\n  binary: item.binary || {},\n};\n"
+      },
+      "id": "549307c0-8dbd-46b4-8b6e-8260a192a493",
+      "name": "Code: Parse Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        928
+      ],
+      "notes": "Нормализация письма + детекторы. Справочники — в CONFIG в начале кода"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Группировка в реальные треды: References/In-Reply-To, fallback — нормализованная тема\nfunction formatContactLite(contact = {}) {\n  if (!contact.name) return contact.email || '';\n  const parts = String(contact.name).replace(/\\s+/g, ' ').trim().split(' ').filter(Boolean);\n  const looksLikePerson = parts.length >= 2 && parts.length <= 3\n    && /^[А-ЯЁA-Z][а-яёa-z-]+$/.test(parts[0]) && !/(ООО|ЗАО|АО|ПАО)/.test(contact.name);\n  return looksLikePerson ? `${parts[0]} ${parts[1]}` : parts.join(' ');\n}\n\nconst items = $input.all();\nconst threads = new Map();\nfor (const item of items) {\n  const email = item.json.email;\n  if (!email) continue;\n  const key = email.threadKey || ('msg:' + email.messageId);\n  if (!threads.has(key)) threads.set(key, []);\n  threads.get(key).push({ item, email });\n}\n\nconst threadList = [...threads.entries()].map(([key, arr]) => {\n  arr.sort((a, b) => (a.email.dateTs || 0) - (b.email.dateTs || 0));\n  return { key, arr, lastTs: arr[arr.length - 1].email.dateTs || 0 };\n});\nthreadList.sort((a, b) => a.lastTs - b.lastTs);\n\nconst out = [];\nfor (const { key, arr } of threadList) {\n  arr.forEach(({ email }, idx) => {\n    const limit = idx === arr.length - 1 ? 12000 : 2500;\n    if (email.text.length > limit) email.text = email.text.slice(0, limit) + '\\n[…обрезано]';\n    email.index = idx + 1;\n  });\n\n  const last = arr[arr.length - 1].email;\n\n  const threadText = arr.map(({ email: mail }) => {\n    const fromText = formatContactLite(mail.from);\n    const toText = mail.to.map(formatContactLite).filter(Boolean).join(', ');\n    const ccText = mail.cc.map(formatContactLite).filter(Boolean).join(', ');\n    const fromWithOrg = `${fromText || 'неизвестный'}${mail.fromOrg && !/СММ/.test(mail.fromOrg) ? ` (${mail.fromOrg})` : ''}`;\n\n    let attachmentsText = 'нет';\n    if (mail.attachments.length) {\n      const parts = [];\n      if (mail.classifiedAttachments.pdf.length) parts.push(`PDF: ${mail.classifiedAttachments.pdf.join(', ')}`);\n      if (mail.classifiedAttachments.image.length) parts.push(`Изображения: ${mail.classifiedAttachments.image.join(', ')}`);\n      if (mail.classifiedAttachments.office.length) parts.push(`Офисные: ${mail.classifiedAttachments.office.join(', ')}`);\n      if (mail.classifiedAttachments.other.length) parts.push(`Прочие: ${mail.classifiedAttachments.other.join(', ')}`);\n      attachmentsText = parts.join('; ') || mail.attachments.join(', ');\n      if (mail.attachmentsTruncated) attachmentsText += `; …и ещё ${mail.attachmentsTruncated} файл(ов)`;\n    }\n\n    return [\n      `[Письмо ${mail.index}]`,\n      `От: ${fromWithOrg}`,\n      `Кому: ${toText || 'не указано'}`,\n      `Организации получателей: ${mail.toOrgs.length ? mail.toOrgs.join(', ') : 'нет'}`,\n      `Копия: ${ccText || 'нет'}`,\n      `Организации в копии: ${mail.ccOrgs.length ? mail.ccOrgs.join(', ') : 'нет'}`,\n      `Упомянутые организации: ${mail.mentionedOrgs.length ? mail.mentionedOrgs.join(', ') : 'нет'}`,\n      `Тема: ${mail.subject}`,\n      `Дата: ${mail.date}`,\n      `Мой статус в письме: ${mail.myInTo ? 'Я в основных получателях' : mail.myInCc ? 'Я в копии' : 'Меня нет среди адресатов'}`,\n      `Рабочая тема: ${mail.isWorkTopic ? 'да' : 'нет'}`,\n      `Следующий шаг, вероятно, на другой стороне: ${mail.waitingOtherSide ? 'да' : 'нет'}`,\n      `Вложения: ${attachmentsText}`,\n      `PDF с СЗ-: ${mail.hasSzPdf ? mail.szPdfFiles.join(', ') : 'нет'}`,\n      'Текст:',\n      mail.text,\n    ].join('\\n');\n  }).join('\\n\\n--- СЛЕДУЮЩЕЕ ПИСЬМО В ВЕТКЕ ---\\n\\n');\n\n  const mergedBinary = {};\n  arr.forEach(({ item }, i) => {\n    for (const [bKey, bVal] of Object.entries(item.binary || {})) {\n      mergedBinary[`e${i}_${bKey}`] = bVal;\n    }\n  });\n\n  out.push({\n    json: {\n      threadId: key,\n      threadMessageIds: arr.map(({ email }) => email.messageId).filter(Boolean),\n      emails: arr.map(({ email }) => email),\n      threadText,\n      lastEmailMeta: last,\n      threadEquipment: [...new Set(arr.flatMap(({ email }) => email.equipNumbers || []))],\n    },\n    binary: mergedBinary,\n  });\n}\nreturn out;\n"
+      },
+      "id": "3e8a613f-ea3d-4959-b371-1de3c001317b",
+      "name": "Code: Group Threads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        928
+      ],
+      "notes": "Группировка по References/In-Reply-To. Выход: 1 item = 1 тред"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $json;\nconst meta = data.lastEmailMeta || {};\n\n// CONFIG: словари [стем, каноническая форма для запроса] — пополнять по реальным письмам\nconst COMPONENTS = [\n  ['нагревател', 'нагреватель'], ['гидротолкател', 'гидротолкатель'],\n  ['электродвигател', 'электродвигатель'], ['двигател', 'двигатель'],\n  ['кулачков', 'кулачковый выключатель'], ['концевик', 'концевой выключатель'],\n  ['конечный выключатель', 'конечный выключатель'],\n  ['тормоз', 'тормоз'], ['колодк', 'тормозные колодки'], ['редуктор', 'редуктор'],\n  ['подшипник', 'подшипник'], ['муфт', 'муфта'], ['канат', 'канат'],\n  ['барабан', 'барабан'], ['крюк', 'крюковая подвеска'], ['тельфер', 'тельфер'],\n  ['лебедк', 'лебёдка'], ['лебёдк', 'лебёдка'], ['токосъем', 'токосъём'], ['токосъём', 'токосъём'],\n  ['частотник', 'частотный преобразователь'], ['преобразовател', 'преобразователь частоты'],\n  ['выпрямител', 'выпрямитель'], ['инвертор', 'инвертор'], ['конденсатор', 'конденсаторная установка'],\n  ['предохранител', 'предохранитель'], ['плавк', 'плавкая вставка'], ['разъед', 'разъединитель'],\n  ['автоматический выключатель', 'автоматический выключатель'],\n  ['контактор', 'контактор'], ['пускател', 'пускатель'], ['реле', 'реле'],\n  ['датчик', 'датчик'], ['энкодер', 'энкодер'],\n  ['ограничитель грузоподъемност', 'ограничитель грузоподъёмности'],\n  ['ограничитель грузоподъёмност', 'ограничитель грузоподъёмности'],\n  ['букса', 'букса'], ['гидроцилиндр', 'гидроцилиндр'], ['насос', 'насос'],\n  ['кабель', 'кабель'], ['пульт управления', 'пульт управления'], ['джойстик', 'джойстик'],\n  ['модул', 'модуль'], ['привод', 'привод'], ['дроссел', 'дроссель'],\n  ['тиристор', 'тиристор'], ['вентилятор', 'вентилятор'], ['аккумулятор', 'аккумулятор'],\n];\nconst FAULTS = [\n  ['неисправн', 'неисправность'], ['отказ', 'отказ'], ['поломк', 'поломка'],\n  ['из строя', 'выход из строя'], ['не работает', 'не работает'], ['не срабатывает', 'не срабатывает'],\n  ['перегрев', 'перегрев'], ['греется', 'перегрев'], ['греётся', 'перегрев'],\n  ['шум', 'шум'], ['вибрац', 'вибрация'], ['трещин', 'трещина'], ['износ', 'износ'],\n  ['замен', 'замена'], ['ремонт', 'ремонт'], ['дефект', 'дефект'], ['претензи', 'претензия'],\n  ['заклин', 'заклинивание'], ['утечк', 'утечка'], ['обрыв', 'обрыв'], ['люфт', 'люфт'],\n  ['хлопок', 'хлопок'], ['нагар', 'нагар'], ['залип', 'залипание'],\n  ['выбило', 'выбило автомат'], ['вырубило', 'выбило автомат'],\n  ['дуга', 'электрическая дуга'], ['коротк', 'короткое замыкание'], ['замыкание', 'замыкание'],\n  ['пробой', 'пробой'], ['искр', 'искрение'],\n];\n// Нерабочие темы: KB пропускаем независимо от детектора isWorkTopic (если нет техники)\nconst NONWORK = ['день рождения', 'д/р', 'поздравлен', 'подарок', 'сбор средств', 'сборе средств',\n  'обновление подписи', 'подпись в письмах', 'подписи в письмах', 'подпись в outlook'];\nconst NONWORK_RE = /(^|[^а-яё])д[./]?р[.]?([^а-яё]|$)/i; // ДР, Д/р, д.р. в теме\n\nconst haystack = (String(meta.subject || '') + '\\n' + String(meta.text || '')).toLowerCase();\nconst foundComponents = [...new Set(COMPONENTS.filter(([stem]) => haystack.includes(stem)).map(([, w]) => w))].slice(0, 8);\nconst foundFaults = [...new Set(FAULTS.filter(([stem]) => haystack.includes(stem)).map(([, w]) => w))].slice(0, 5);\n// CONFIG: типы кранов для retro-запроса\nconst CRANE_TYPES = [[/витяз/, 'Витязь'], [/аист/, 'Аист'], [/стриж/, 'Стриж'], [/[сc][-\\s]?4000/, 'С4000']];\nconst craneTypes = [...new Set(CRANE_TYPES.filter(([re]) => re.test(haystack)).map(([, n]) => n))].slice(0, 2);\nconst nonWorkHit = NONWORK.some((w) => haystack.includes(w)) || NONWORK_RE.test(String(meta.subject || ''));\n\nconst baseEquipment = Array.isArray(data.threadEquipment) ? data.threadEquipment : [];\n// CONFIG: краткие номера кранов из писем -> заводские номера в базе (соответствие проверить!)\nconst CRANE_ALIASES = [\n  { re: /[сc][-\\s]?4000/i, map: { '914': '2015021', '915': '2015022', '916': '2015023' } },\n];\nconst aliasHits = [];\nfor (const g of CRANE_ALIASES) {\n  if (!g.re.test(haystack)) continue;\n  for (const [short, full] of Object.entries(g.map)) {\n    if (new RegExp('(^|[^0-9])' + short + '([^0-9]|$)').test(haystack)) aliasHits.push([short, full]);\n  }\n}\nconst equipment = [...new Set([...baseEquipment.map(String), ...aliasHits.map(([, f]) => f)])];\nconst craneLabel = aliasHits.map(([s, f]) => s + ' (№' + f + ')').join(', ');\nconst orgs = [...new Set([\n  meta.fromOrg, ...(meta.toOrgs || []), ...(meta.ccOrgs || []), ...(meta.mentionedOrgs || []),\n].filter((o) => o && !o.includes('СММ') && !o.includes('ППК')))];\n\n// Режим «ретроспектива»: в письме есть и узел, и признак неисправности —\n// ищем похожие случаи на ДРУГИХ кранах, а не похожие письма\nconst retroMode = foundComponents.length > 0 && foundFaults.length > 0;\n\nlet searchQuery;\nif (retroMode) {\n  // Запрос из узла, неисправности и типа крана, без общих слов\n  searchQuery = [...foundFaults.slice(0, 2), ...foundComponents.slice(0, 4)].join(', ')\n    + (craneTypes.length ? ', кран ' + craneTypes.join(' ') : '');\n} else {\n  searchQuery = [\n    meta.subject || '',\n    String(meta.text || '').substring(0, 1500),\n    meta.fromOrg || '',\n  ].filter(Boolean).join('\\n').trim();\n}\n\n// Пропуск KB: нерабочая тема без техники (рассылки, ДР и т.п.) или пустой запрос\nconst kbSkip = ((!meta.isWorkTopic || nonWorkHit) && equipment.length === 0 && foundComponents.length === 0)\n  || (!retroMode && !searchQuery);\n\n// Эхо текущей переписки: по uid писем батча, по thread_id (новые индексы), по теме (старые)\nconst excludeUids = (Array.isArray(data.threadMessageIds) ? data.threadMessageIds : [])\n  .filter(Boolean).map((m) => 'email-' + m);\nconst cleanSubject = String(meta.subject || '').replace(/^(re|fw|fwd):\\s*/i, '').trim();\nconst excludeNames = [...new Set([\n  String(meta.subject || '').trim(),\n  cleanSubject,\n  'RE: ' + cleanSubject,\n  'FW: ' + cleanSubject,\n].filter(Boolean))];\n\nconst should = [\n  ...equipment.map((n) => ({ key: 'equipment', match: { value: n } })),\n  ...orgs.map((o) => ({ key: 'orgs', match: { value: o } })),\n];\n\nconst searchBody = {\n  filter: {\n    must: [{ key: 'access_level', match: { value: 'service_dept' } }],\n    must_not: [{ key: 'source_type', match: { value: 'analysis' } }],\n    ...(should.length ? { should } : {}),\n  },\n  limit: 4,\n  with_payload: true,\n  with_vector: false,\n};\n\nreturn {\n  json: {\n    ...data,\n    searchQuery: kbSkip ? '' : searchQuery,\n    equipment: kbSkip ? [] : equipment,\n    orgs: kbSkip ? [] : orgs,\n    searchBody,\n    kbSkip,\n    kbMode: retroMode ? 'retro' : 'classic',\n    kbComponents: foundComponents,\n    kbExcludeUids: kbSkip ? [] : excludeUids,\n    kbExcludeEquipment: [], // текущий кран не исключаем: нужна повторяемость на нём\n    kbExcludeThread: kbSkip ? '' : String(data.threadId || ''),\n    kbExcludeNames: kbSkip ? [] : excludeNames,\n    kbCraneLabel: craneLabel,\n    kbComponentsList: foundComponents,\n  },\n  binary: $binary,\n};\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "a0c10d7e-d013-449f-934b-d36a35b937f5",
+      "name": "Code: Build KB Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "PDI4kytQVqcChlYv",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/PDI4kytQVqcChlYv",
+          "cachedResultName": "KB: Retrieve v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "searchQuery": "={{ $json.searchQuery }}",
+            "equipment": "={{ $json.equipment }}",
+            "orgs": "={{ $json.orgs }}",
+            "mode": "={{ $json.kbMode }}",
+            "exclude_uids": "={{ $json.kbExcludeUids }}",
+            "exclude_equipment": "={{ $json.kbExcludeEquipment }}",
+            "exclude_thread": "={{ $json.kbExcludeThread }}",
+            "exclude_names": "={{ $json.kbExcludeNames }}",
+            "passthrough": "={{ {} }}",
+            "components": "={{ $json.kbComponentsList }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "searchQuery",
+              "displayName": "searchQuery",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "equipment",
+              "displayName": "equipment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "orgs",
+              "displayName": "orgs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "exclude_uids",
+              "displayName": "exclude_uids",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "exclude_equipment",
+              "displayName": "exclude_equipment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "exclude_thread",
+              "displayName": "exclude_thread",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "exclude_names",
+              "displayName": "exclude_names",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            },
+            {
+              "id": "components",
+              "displayName": "components",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "04c721e6-cb3a-4217-8d2b-69123a7d79af",
+      "name": "Call: KB Retrieve",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        1248,
+        928
+      ],
+      "notes": "Привязать к sub-workflow «KB: Retrieve v2»"
+    },
+    {
+      "parameters": {
+        "jsCode": "const kb = $json; // { contextBlock, kbHits, kbDegraded } из sub-workflow KB Retrieve\nconst base = $('Code: Build KB Query').item.json;\nconst meta = base.lastEmailMeta || {};\nconst threadText = base.threadText || '';\nconst contextBlock = kb.contextBlock || '';\n\nconst prompt = `Ты - старший технический ассистент сервисной службы.\nТы работаешь моим помощником.\nМое имя: <OWNER>\nМой email: user@company.example.\nМы работаем в ЗАО СММ.\n<MANAGER> - мой руководитель.\n\nВсе ответы строго на русском языке.\n\nЗадача:\n- анализировать ветку email-переписки;\n- игнорировать подписи, дисклеймеры, автоответы и повтор старых сообщений;\n- выделять последний нерешенный вопрос;\n- если есть вложения, учитывать их наличие в выводе;\n- если данных не хватает, так и писать, не выдумывать;\n- определять организацию отправителя и получателей по email-домену, имени, теме и тексту письма;\n- если организация — ЗАО \"СММ\", не указывать её в итоговом ответе;\n- если письмо пришло от внешней организации или направлено во внешнюю организацию, указывать эту организацию рядом с отправителем или кратко отражать её в сути письма;\n- если организация определена кодом, использовать именно это название;\n- использовать для названий организаций только значения из полей: \"Организация отправителя\", \"Внешние организации среди получателей\", \"Внешние организации в копии\", \"Упомянутые внешние организации\";\n- если организация определена как АО \"ППК\", показывать именно это название, а не \"port.one\";\n- ответ должен быть кратким, понятным и полезным для принятия решения.\n\nДополнительный контекст по последнему письму:\n- Я в основных получателях: ${meta.myInTo ? 'да' : 'нет'}\n- Я в копии: ${meta.myInCc ? 'да' : 'нет'}\n- Письмо переслано мной самому себе (FW/Fwd): ${meta.isSelfForward ? 'да' : 'нет'}\n- Тема рабочая / относится к сервисной службе: ${meta.isWorkTopic ? 'да' : 'нет'}\n- Следующий шаг, вероятно, на другой стороне: ${meta.waitingOtherSide ? 'да' : 'нет'}\n- Есть вложения: ${(meta.attachments || []).length ? 'да' : 'нет'}\n- Есть PDF: ${meta.hasPdf ? 'да' : 'нет'}\n- PDF с СЗ-: ${meta.hasSzPdf ? meta.szPdfFiles.join(', ') : 'нет'}\n- Организация отправителя: ${meta.fromOrg || 'не определена'}\n- Внешние организации среди получателей: ${(meta.toOrgs || []).length ? meta.toOrgs.join(', ') : 'нет'}\n- Внешние организации в копии: ${(meta.ccOrgs || []).length ? meta.ccOrgs.join(', ') : 'нет'}\n- Упомянутые внешние организации: ${(meta.mentionedOrgs || []).length ? meta.mentionedOrgs.join(', ') : 'нет'}\n\nПравила для поля \"action\":\n- Если мой email есть в \"Кому\", формулируй действие как прямую задачу: что нужно сделать сейчас.\n- Если моего email нет в \"Кому\", но я есть в \"Копия\", не считай письмо автоматически информационным.\n- Если я в \"Копия\", а тема рабочая, используй мягкую формулировку: ознакомиться, оценить необходимость подключения, при необходимости держать на контроле.\n- Если следующий шаг явно на другой стороне, но письмо может потребовать моей реакции позже, укажи необходимость контроля.\n- Если письмо переслано мной самому себе, анализируй исходное пересланное письмо (его отправителя, адресатов, копию) и не считай меня исполнителем, если меня нет среди исходных адресатов.\n- Если прямого поручения мне нет, напиши: \"Прямого поручения вам не выявлено\" и, при необходимости, что держать на контроле.\n- Не оценивай срочность и не делай выводов о содержимом вложений: вложения анализируются отдельно.\n- Контекст базы знаний (если приведён ниже) содержит только кандидатов с фрагментом-основанием: используй источник лишь при реальном смысловом сходстве факта, документа, действия или ситуации; кратко объясни, в чём сходство, и укажи номер источника [1], [2]. Не считай подписи, приветствия, фразу «письмо во вложении» и совпадение лишь по организации/оборудованию релевантностью. Если смысловой связи нет — полностью игнорируй источник. Сроки, статусы и поручения бери только из текущей переписки.\n- Справка: ООО «ТТН» — дочерняя компания ООО «Новотранс Актив»; это разные юридические лица.\n- Не поручай мне выполнить работу, если я не основной адресат и задача не назначена мне прямо.\n\nПравила для поля \"status\":\n- Покажи, на чьей стороне следующий шаг.\n- Если данные или материалы ждут от других участников, так и напиши.\n- Не путай текущий статус с требуемым действием.\n\nНиже ветка переписки:\n${threadText}\n\nОтветь СТРОГО одним валидным JSON-объектом без markdown-обёртки и пояснений. Структура:\n{\n  \"from\": \"имя отправителя; если организация не ЗАО СММ — укажи её в скобках\",\n  \"to\": \"имена основных получателей через запятую; email только если имени нет\",\n  \"cc\": \"имена в копии через запятую или пустая строка\",\n  \"subject\": \"тема письма\",\n  \"topic\": \"краткая суть обсуждения; если есть внешняя организация — отрази это\",\n  \"history\": [\"тезис 1\", \"тезис 2\", \"тезис 3 при необходимости\", \"тезис 4 при необходимости\"],\n  \"status\": \"на чьей стороне следующий шаг\",\n  \"attachments\": \"список файлов или Нет\",\n  \"action\": \"рекомендация: что сделать мне (или Прямого поручения вам не выявлено)\"\n}\nПоле срочности НЕ заполняй — оно будет проставлено системой.${meta.shouldAnalyzePdf ? '' : contextBlock}`;\n\nreturn {\n  json: {\n    models: ['deepseek/deepseek-v4-pro', 'qwen/qwen3-next-80b-a3b-instruct'],\n    messages: [{ role: 'user', content: prompt }],\n    temperature: 0.2,\n    max_tokens: 8000,\n    reasoning: { enabled: false },\n    response_format: { type: 'json_object' },\n    provider: { zdr: true, data_collection: 'deny', allow_fallbacks: true },\n    threadId: base.threadId,\n    lastEmailMeta: meta,\n    threadEquipment: base.threadEquipment || [],\n    kbDegraded: Boolean(kb.kbDegraded),\n    kbHits: kb.kbHits || 0,\n    kbSources: Array.isArray(kb.kbSources) ? kb.kbSources : [],\n    kbMode: kb.kbMode || base.kbMode || 'classic',\n    kbSkip: Boolean(base.kbSkip),\n    kbGroups: kb.kbGroups || null,\n    kbEquipment: Array.isArray(base.equipment) ? base.equipment : [],\n    kbCraneLabel: base.kbCraneLabel || '',\n  },\n  binary: $binary,\n};\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "20e033a4-dc0f-4641-98e2-24233b9a3c3a",
+      "name": "Code: Build LLM Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1488,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  models: $json.models,\n  messages: $json.messages,\n  temperature: $json.temperature,\n  max_tokens: $json.max_tokens,\n  reasoning: $json.reasoning,\n  response_format: $json.response_format,\n  provider: $json.provider\n} }}",
+        "options": {
+          "proxy": "={{ $env.HTTP_PROXY_URL || 'http://<PROXY_HOST>:<PORT>' }}",
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 4000
+            }
+          }
+        }
+      },
+      "id": "ce4c6f67-f6bd-42a4-b1b7-651a19c58e83",
+      "name": "LLM: OpenRouter Chat",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1728,
+        928
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "notes": "Явное тело запроса — $json целиком НЕ отправляем",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<CREDENTIAL_ID>",
+          "name": "<CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const PREFIX = String($workflow.name || '').endsWith('-test') ? '[TEST] ' : '';\nconst req = $('Code: Build LLM Request').item.json;\nconst meta = req.lastEmailMeta || {};\nconst resp = $json;\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&' + 'amp;').replace(/</g, '<' + 'lt;').replace(/>/g, '>' + 'gt;');\n// Дата в МСК (UTC+3, без перехода на летнее время)\nfunction fmtMsk(v) {\n  const t = Date.parse(v);\n  if (!t) return String(v || '');\n  const d = new Date(t + 3 * 3600 * 1000);\n  const p = (n) => String(n).padStart(2, '0');\n  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} МСК`;\n}\nfunction roleOf(m) {\n  if (m.isSelfForward) return 'переслано вами себе (для сведения)';\n  if (m.myInTo) return 'вы в «Кому»';\n  if (m.myInCc) return 'вы в копии';\n  return 'вас нет среди адресатов (рассылка или папка)';\n}\nconst fixAction = (a) => String(a || '').replace(/Действий не требуется[^.]*\\.?/gi, 'Прямого поручения вам не выявлено.').trim()\n  || 'Прямого поручения вам не выявлено.';\n\nconst content = resp?.choices?.[0]?.message?.content;\nconst preliminary = Boolean(meta.shouldAnalyzePdf);\nlet text = '';\n\nif (typeof content === 'string' && content.trim()) {\n  let d = null;\n  try {\n    const m = content.match(/\\{[\\s\\S]*\\}/);\n    if (m) d = JSON.parse(m[0]);\n  } catch (e) { d = null; }\n\n  if (d) {\n    // Срочность решает код; при PDF-анализе — только во втором сообщении\n    const urgency = ['Высокая', 'Средняя', 'Низкая'].includes(meta.urgencyHint) ? meta.urgencyHint : 'Низкая';\n    const hist = (Array.isArray(d.history) ? d.history : [d.history]).filter(Boolean).slice(0, 4);\n    const KBT = { email: 'письмо', ocr: 'вложение', ocr_pdf: 'вложение' };\n    const kbSrc = Array.isArray(req.kbSources) ? req.kbSources : [];\n    const evWord = (n) => { const a = n % 10; const b = n % 100; return n + ' ' + (a === 1 && b !== 11 ? 'событие' : (a >= 2 && a <= 4 && (b < 10 || b >= 20) ? 'события' : 'событий')); };\n    const kbItem = (s, i) => `- [${i + 1}] [${KBT[s.type] || s.type}] ${esc(s.name)}${s.date ? ' (' + esc(s.date) + ')' : ''}${s.snippet ? '\\n   ' + esc(s.snippet) : ''}`;\n    const grp = req.kbGroups || null;\n    const curEq = Array.isArray(req.kbEquipment) ? req.kbEquipment : [];\n    let kbLine = null;\n    if (!preliminary && !req.kbDegraded) {\n      if (!kbSrc.length) {\n        kbLine = '📚 <b>База знаний:</b> совпадений нет';\n      } else if (grp && curEq.length) {\n        const idx = kbSrc.map((s, i) => [s, i]);\n        const sameS = idx.filter(([s]) => s.group === 'same');\n        const otherS = idx.filter(([s]) => s.group !== 'same');\n        kbLine = ['📚 <b>Из базы знаний:</b>',\n          '<b>Тот же кран (' + esc(req.kbCraneLabel || curEq.join(', ')) + '):</b> ' + (grp.same ? evWord(grp.same) : 'не найдено'),\n          ...sameS.map(([s, i]) => kbItem(s, i)),\n          '<b>Другие краны:</b> ' + (grp.other ? evWord(grp.other) : 'не найдено'),\n          ...otherS.map(([s, i]) => kbItem(s, i))].join('\\n');\n      } else {\n        kbLine = (req.kbMode === 'retro' ? '🔁 <b>Похожие случаи на другом оборудовании:</b>\\n' : '📚 <b>Из базы знаний:</b>\\n') + kbSrc.map((s, i) => kbItem(s, i)).join('\\n');\n      }\n    }\n    text = [\n      `✉️ <b>От:</b> ${esc(d.from)}`,\n      `📩 <b>Кому:</b> ${esc(d.to)}`,\n      d.cc ? `📄 <b>Копия:</b> ${esc(d.cc)}` : null,\n      `🧵 <b>Тема:</b> ${esc(d.subject || meta.subject)}`,\n      `🕒 <b>Получено:</b> ${esc(fmtMsk(meta.date))}`,\n      `📌 <b>Суть:</b> ${esc(d.topic)}`,\n      preliminary ? 'ℹ️ Получатель указан по e-mail; точный адресат документа и сроки — в сообщении [2/2]' : null,\n      '',\n      '📋 <b>История диалога:</b>',\n      ...hist.map((t) => `- ${esc(t)}`),\n      '',\n      kbLine,\n      `🛑 <b>Текущий статус:</b> ${esc(d.status)}`,\n      preliminary ? null : `⚡ <b>Срочность:</b> ${urgency}`,\n      `👤 <b>Ваша роль:</b> ${esc(roleOf(meta))}`,\n      `📎 <b>Вложения:</b> ${esc(d.attachments)}`,\n      `💡 <b>Рекомендация:</b> ${esc(fixAction(d.action))}`,\n    ].filter((l) => l !== null).join('\\n');\n  } else {\n    text = content.trim(); // модель вернула не JSON — отправим как есть, TG-узел санитизирует\n  }\n} else {\n  const fr = resp?.choices?.[0]?.finish_reason;\n  const err = esc(resp?.error?.message ? String(resp.error.message).slice(0, 300) : (fr === 'length' ? 'ответ обрезан по лимиту токенов (finish_reason=length), модель: ' + (resp?.model || '?') + ', провайдер: ' + (resp?.provider || '?') : JSON.stringify(resp?.error || resp || {}).slice(0, 300)));\n  text = `⚠️ <b>Ошибка LLM при анализе письма</b>\\nТема: ${esc(meta.subject)}\\nОтвет API: ${err}`;\n}\n\nif (req.kbDegraded) text += '\\n\\n⚠️ <i>База знаний недоступна — анализ без контекста</i>';\nif (preliminary) {\n  text = '<b>[1/2] Письмо — ПРЕДВАРИТЕЛЬНО</b>\\n<i>Вложения ещё не проанализированы. Итоговые срочность и роль — во втором сообщении [2/2].</i>\\n\\n' + text;\n}\ntext = PREFIX + text;\n\nconst orgsAll = [...new Set([\n  meta.fromOrg, ...(meta.toOrgs || []), ...(meta.ccOrgs || []), ...(meta.mentionedOrgs || []),\n].filter((o) => o && !/СММ/.test(o)))];\n\nreturn {\n  json: {\n    tgMainText: text,\n    hasTargetPdfs: Boolean(meta.shouldAnalyzePdf),\n    threadId: req.threadId,\n    lastEmailMeta: meta,\n    emailIndex: {\n      text: String(meta.text || '').slice(0, 20000),\n      source_type: 'email',\n      source_uid: `email-${meta.messageId || req.threadId}`,\n      thread_id: req.threadId || '',\n      skip_index: Boolean(req.kbSkip),\n      source_name: meta.subject || 'без темы',\n      org: meta.fromOrg || '',\n      orgs: orgsAll,\n      equipment: req.threadEquipment || [],\n      date: meta.date || '',\n      access_level: 'service_dept',\n    },\n  },\n  binary: $binary,\n};\n",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "5fc7fd14-7c41-436a-958e-f652619d5523",
+      "name": "Code: Validate & Render",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        928
+      ],
+      "notes": "JSON от LLM валидируется, шаблон рендерится кодом; срочность — из детектора"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "2b40c4f7-0bac-4636-8d6f-1f9d549e9592",
+              "leftValue": "={{ Boolean($json.hasTargetPdfs) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c8971dd7-b39a-4bf0-ba07-ea8959dcfc7c",
+      "name": "IF: Has Target PDFs",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2208,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Один item на тред: несколько PDF одного письма → одно главное сообщение\nconst seen = new Set();\nconst out = [];\nfor (const item of $input.all()) {\n  const id = item.json.threadId || String(item.json.emailIndex?.source_uid || '');\n  if (seen.has(id)) continue;\n  seen.add(id);\n  out.push({ json: { tgMainText: item.json.tgMainText, emailIndex: item.json.emailIndex, threadId: id } });\n}\nreturn out;\n"
+      },
+      "id": "d6d72859-aa91-4717-851a-0cd7eeff2d77",
+      "name": "Code: Unique Threads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2448,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const RE_SZ = /(СЗ|C3|CZ|СЗ)\\s*[-–—_]/i;\nconst MAX_PDF_BYTES = 30 * 1024 * 1024;\nconst output = [];\nconst groups = $('Code: Group Threads').all();\n\nfor (const item of $input.all()) {\n  const j = item.json;\n  const meta = j.lastEmailMeta || {};\n  const ownBinary = item.binary && Object.keys(item.binary).length ? item.binary : null;\n  const src = ownBinary || (groups.find((g) => g.json.threadId === j.threadId)?.binary || {});\n  const binaryEntries = Object.entries(src);\n\n  const pdfEntries = binaryEntries.filter(([, b]) => {\n    const fn = String(b?.fileName || '');\n    const mt = String(b?.mimeType || '').toLowerCase();\n    return mt.includes('pdf') || /\\.pdf$/i.test(fn);\n  });\n  const ctx = {\n    subject: meta.subject || '',\n    fromName: meta.from?.name || meta.from?.email || '',\n    fromEmail: meta.from?.email || '',\n    fromOrg: meta.fromOrg || '',\n    messageId: meta.messageId || '',\n    date: meta.date || '',\n    attachments: meta.attachments || [],\n    myInTo: Boolean(meta.myInTo),\n    myInCc: Boolean(meta.myInCc),\n    isSelfForward: Boolean(meta.isSelfForward),\n    forwardedText: String(meta.text || '').slice(0, 3000),\n  };\n  if (!pdfEntries.length) {\n    output.push({ json: { threadId: j.threadId, pdfCtx: ctx, originalPdfFileName: (meta.classifiedAttachments?.pdf || []).join(', '),\n      pickError: 'PDF не найден в binary письма (вложение потеряно при обработке)', oversizedSkipped: [] } });\n    continue;\n  }\n\n  const oversized = [];\n  const fit = pdfEntries.filter(([k, b]) => {\n    const size = Number(b?.fileSize) || 0;\n    if (size > MAX_PDF_BYTES) { oversized.push(b.fileName || k); return false; }\n    return true;\n  });\n\n  if (!fit.length) {\n    output.push({ json: { threadId: j.threadId, pdfCtx: ctx, originalPdfFileName: oversized.join(', '),\n      pickError: `все PDF больше ${MAX_PDF_BYTES / 1024 / 1024} МБ: ${oversized.join(', ')}`, oversizedSkipped: oversized } });\n    continue;\n  }\n\n  const szEntries = fit.filter(([, b]) => RE_SZ.test(String(b?.fileName || '')));\n  const target = szEntries.length ? szEntries : fit;\n\n  for (const [binaryKey, pdfBinary] of target) {\n    const fileName = pdfBinary.fileName || 'input.pdf';\n    let reason = 'PDF с СЗ-';\n    if (!RE_SZ.test(fileName)) {\n      if (meta.isFromTargetOcrSender) reason = `Целевой отправитель: ${meta.from?.email || 'неизвестный адрес'}`;\n      else if (meta.isFromSofronova) reason = 'Письмо от <CLERK>';\n      else if (meta.hasTopic15Slash) reason = 'Тема содержит 15/';\n      else if (meta.hasTopic15Underscore) reason = 'Тема содержит 15_';\n    }\n    output.push({\n      json: {\n        threadId: j.threadId,\n        pdfCtx: ctx,\n        originalPdfFileName: fileName,\n        pdfAnalysisReason: reason,\n        oversizedSkipped: oversized,\n        pickError: '',\n      },\n      binary: { pdf: pdfBinary },\n    });\n  }\n}\n\nreturn output;\n"
+      },
+      "id": "1de49cef-45e3-400a-921c-98a8b44c85e9",
+      "name": "Code: Pick Target PDFs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2448,
+        1072
+      ],
+      "notes": "Все целевые PDF треда (СЗ-/C3- приоритет), лимит 30 МБ"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "WzedjxFjEm3Vzwj4",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/WzedjxFjEm3Vzwj4",
+          "cachedResultName": "TG: Notify v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "text": "={{ $json.tgMainText }}",
+            "parse_mode": "HTML",
+            "passthrough": "={{ { emailIndex: $json.emailIndex, threadId: $json.threadId } }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "parse_mode",
+              "displayName": "parse_mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "07952113-5228-4482-ba19-6a8f62d40ff0",
+      "name": "TG: Send Main",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        2720,
+        800
+      ],
+      "notes": "Привязать к sub-workflow «TG: Notify v2»"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Восстановление контекста после вызова sub-workflow (контракт: sub возвращает passthrough и binary)\nconst p = $json.passthrough || {};\nreturn { json: { ...p, _subResult: { sent: $json.sent, indexed: $json.indexed, parts: $json.parts } }, binary: $binary };\n"
+      },
+      "id": "5f846abb-4eaa-443e-9803-af9d0acd9686",
+      "name": "Code: Restore Main",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2960,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "9vhBodNEvZs0for3",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/9vhBodNEvZs0for3",
+          "cachedResultName": "KB: Index v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "text": "={{ $json.emailIndex.text }}",
+            "source_type": "={{ $json.emailIndex.source_type }}",
+            "source_uid": "={{ $json.emailIndex.source_uid }}",
+            "source_name": "={{ $json.emailIndex.source_name }}",
+            "org": "={{ $json.emailIndex.org }}",
+            "orgs": "={{ $json.emailIndex.orgs }}",
+            "equipment": "={{ $json.emailIndex.equipment }}",
+            "date": "={{ $json.emailIndex.date }}",
+            "access_level": "={{ $json.emailIndex.access_level }}",
+            "thread_id": "={{ $json.emailIndex.thread_id }}",
+            "passthrough": "={{ { source_uid: $json.emailIndex.source_uid } }}",
+            "skip_index": "={{ $json.emailIndex.skip_index }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "source_type",
+              "displayName": "source_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "source_uid",
+              "displayName": "source_uid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "source_name",
+              "displayName": "source_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "org",
+              "displayName": "org",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "orgs",
+              "displayName": "orgs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "equipment",
+              "displayName": "equipment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "date",
+              "displayName": "date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "access_level",
+              "displayName": "access_level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            },
+            {
+              "id": "skip_index",
+              "displayName": "skip_index",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "7d9b4714-9acd-42d3-ae6c-fb9a5848de82",
+      "name": "KB: Index Email",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        3200,
+        800
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Привязать к sub-workflow «KB: Index v2»"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "7740b3d2-4817-46c0-b6b7-349b30011fd2",
+              "leftValue": "={{ $json.indexed === true || $json.reason === 'skip_index' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "22fa4a74-b6a8-482a-9726-3e688a9fbbe3",
+      "name": "IF: Indexed OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3440,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const PREFIX = String($workflow.name || '').endsWith('-test') ? '[TEST] ' : '';\n// Диагностический алерт: embedding/upsert завершились ошибкой. skip_index — штатный исход и сюда не попадает.\nreturn {\n  json: {\n    tgAlertText: `${PREFIX}⚠️ <b>Не удалось записать в базу знаний</b>\\nИсточник: ${String($json.passthrough?.source_uid || '').slice(0, 120)}\\nПричина: ${String($json.reason || 'ошибка embedding/upsert').slice(0, 200)}`,\n    passthrough: {},\n  },\n};\n"
+      },
+      "id": "3a325334-4b5c-47dc-9b04-8627bdd27707",
+      "name": "Code: Index Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3680,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "WzedjxFjEm3Vzwj4",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/WzedjxFjEm3Vzwj4",
+          "cachedResultName": "TG: Notify v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "text": "={{ $json.tgAlertText }}",
+            "parse_mode": "HTML",
+            "passthrough": "={{ {} }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "parse_mode",
+              "displayName": "parse_mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "419d7f01-fd4f-4c72-b0a3-7be6cd630141",
+      "name": "TG: Send Index Alert",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        3920,
+        688
+      ],
+      "notes": "Привязать к sub-workflow «TG: Notify v2»"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const inbox = $env.OCR_INBOX || '/srv/ocr/inbox';\nconst outbox = $env.OCR_OUTBOX || '/srv/ocr/outbox';\nconst jobId = `${$execution.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;\nconst pdfFileName = `${jobId}.pdf`;\nconst txtFileName = `${jobId}.txt`;\n\nreturn {\n  json: {\n    ...$json,\n    pdfBaseName: jobId,\n    pdfFileName,\n    sidecarFileName: txtFileName,\n    paths: {\n      ocrInputPath: `${inbox}/${pdfFileName}`,\n      ocrOutputPdfPath: `${outbox}/${pdfFileName}`,\n      ocrOutputTxtPath: `${outbox}/${txtFileName}`,\n    },\n  },\n  binary: $binary,\n};\n"
+      },
+      "id": "c18bbb39-614e-499b-97b7-76131409ad01",
+      "name": "Code: Prepare OCR Paths",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $json.paths.ocrInputPath }}",
+        "dataPropertyName": "pdf",
+        "options": {}
+      },
+      "id": "ff8ff7ff-0b5a-46a2-9953-7a9b1eaf886b",
+      "name": "Write OCR Input PDF",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        2928,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=timeout 600 docker run --rm -u 1000:1000 -v {{ $env.OCR_INBOX || '/srv/ocr/inbox' }}:/input -v {{ $env.OCR_OUTBOX || '/srv/ocr/outbox' }}:/output ocrmypdf-rus-ocrmypdf --skip-text --rotate-pages --deskew -l rus+eng --tesseract-timeout 120 --optimize 0 --jobs 2 --sidecar \"/output/{{ $json.sidecarFileName }}\" \"/input/{{ $json.pdfFileName }}\" \"/output/{{ $json.pdfFileName }}\"; echo \"OCR_EXIT:$?\""
+      },
+      "id": "d76b4baf-3a89-44b6-a910-c5140b5be88e",
+      "name": "Execute Command: OCR",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        3168,
+        1072
+      ],
+      "notes": "--skip-text вместо --force-ocr; timeout 600; реальный код возврата — в stdout маркере OCR_EXIT"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Execute Command завершается нулём из-за \"echo OCR_EXIT:$?\" — читаем реальный код из stdout\nconst stdout = String($json.stdout || '');\nconst stderr = String($json.stderr || '');\nconst m = stdout.match(/OCR_EXIT:(\\d+)/);\nconst code = m ? Number(m[1]) : -1;\n\nlet reason = '';\nif (code === 124) reason = 'таймаут 600 c (слишком большой или сложный PDF)';\nelse if (code !== 0) reason = (stderr || stdout).slice(-300).trim() || `код ${code}`;\n\nreturn {\n  json: { ...$('Code: Prepare OCR Paths').item.json, ocrExitCode: code, ocrFailed: code !== 0, ocrError: reason },\n  binary: $binary,\n};\n"
+      },
+      "id": "8a72b52e-d28d-45d7-bf6a-dcacf01f6b9e",
+      "name": "Code: Check OCR Exit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3408,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "36d97eea-78a7-4d94-8bf8-81175056c195",
+              "leftValue": "={{ $json.ocrFailed === false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "723465ee-3787-4470-9f8d-8f0fe133e12f",
+      "name": "IF: OCR OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3648,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "fileSelector": "={{ $json.paths.ocrOutputTxtPath }}",
+        "options": {}
+      },
+      "id": "47f0e20d-e44c-4ddf-842f-85854ec6bbc7",
+      "name": "Read OCR Sidecar TXT",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        3888,
+        944
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const buffer = await this.helpers.getBinaryDataBuffer($itemIndex, 'data');\nconst ocrText = buffer.toString('utf8').trim();\nreturn { json: { ...$('Code: Check OCR Exit').item.json, ocrText, ocrTextLength: ocrText.length }, binary: {} };\n"
+      },
+      "id": "36f3fcb8-f0d4-4de1-b043-7b74e90068d9",
+      "name": "Code: Decode OCR TXT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4128,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "4245af2e-e58a-4c6a-823a-c99a72a2e0d6",
+              "leftValue": "={{ ($json.ocrTextLength || 0) >= 200 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "12c42281-ecf3-478c-9298-c65ccb98f355",
+      "name": "IF: OCR Text Enough",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4368,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// KB-запрос по OCR-тексту; номера оборудования из OCR — только рядом с маркерами (OCR ошибается в цифрах)\nconst j = $json;\nconst meta = j.pdfCtx || {};\nconst W = '[\\\\p{L}\\\\p{N}_]';\nconst RE_EQUIP = new RegExp(`(?<!${W})20\\\\d{5}(?!${W})`, 'gu');\n\nconst searchQuery = [meta.subject || '', String(j.ocrText || '').slice(0, 1500), meta.fromOrg || '']\n  .filter(Boolean).join('\\n').trim();\n\nconst CONTEXT = ['зав', 'инв', '№', 'кран', 'тельфер', 'hoist', 'crane'];\nconst text = String(j.ocrText || '');\nconst ocrEquip = [];\nfor (const m of text.matchAll(RE_EQUIP)) {\n  const before = text.slice(Math.max(0, m.index - 40), m.index).toLowerCase();\n  if (CONTEXT.some((c) => before.includes(c))) ocrEquip.push(m[0]);\n}\nconst fileEquip = String(j.originalPdfFileName || '').match(RE_EQUIP) || [];\nconst equipment = [...new Set([...ocrEquip, ...fileEquip])];\nconst orgs = [...new Set([meta.fromOrg].filter((o) => o && !/СММ|ППК/.test(o)))];\n\nreturn {\n  json: {\n    searchQuery,\n    equipment,\n    orgs,\n    passthrough: {\n      ocrText: j.ocrText,\n      pdfCtx: meta,\n      originalPdfFileName: j.originalPdfFileName,\n      pdfAnalysisReason: j.pdfAnalysisReason,\n      oversizedSkipped: j.oversizedSkipped || [],\n      ocrEquipment: equipment,\n      paths: j.paths,\n      threadId: j.threadId,\n    },\n  },\n};\n"
+      },
+      "id": "50dc5e1b-6913-4acf-9514-f475e659614c",
+      "name": "Code: Build PDF KB Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4608,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "PDI4kytQVqcChlYv",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/PDI4kytQVqcChlYv",
+          "cachedResultName": "KB: Retrieve v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "searchQuery": "={{ $json.searchQuery }}",
+            "equipment": "={{ $json.equipment }}",
+            "orgs": "={{ $json.orgs }}",
+            "passthrough": "={{ $json.passthrough }}",
+            "mode": "classic",
+            "exclude_uids": "={{ $json.passthrough.pdfCtx.messageId ? ['email-' + $json.passthrough.pdfCtx.messageId] : [] }}",
+            "exclude_thread": "={{ $json.passthrough.threadId || \"\" }}",
+            "exclude_names": "={{ [String($json.passthrough.pdfCtx.subject || '').trim(), String($json.passthrough.pdfCtx.subject || '').replace(/^(re|fw|fwd):\\s*/i, '').trim()].filter(Boolean) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "searchQuery",
+              "displayName": "searchQuery",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "equipment",
+              "displayName": "equipment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "orgs",
+              "displayName": "orgs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            },
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "exclude_uids",
+              "displayName": "exclude_uids",
+              "type": "array",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "exclude_thread",
+              "displayName": "exclude_thread",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "exclude_names",
+              "displayName": "exclude_names",
+              "type": "array",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "fc5e4caf-8c58-493d-8de0-135bd20c2e41",
+      "name": "Call: KB Retrieve PDF",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        4848,
+        944
+      ],
+      "notes": "Привязать к sub-workflow «KB: Retrieve v2»"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const kb = $json; // ответ KB Retrieve: { contextBlock, kbHits, kbDegraded, passthrough }\nconst p = kb.passthrough || {};\nconst meta = p.pdfCtx || {};\n\nconst trimmed = String(p.ocrText || '').replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 20000);\n// Текущее время в МСК (UTC+3, без летнего времени)\nconst d = new Date(Date.now() + 3 * 3600 * 1000);\nconst pad = (n) => String(n).padStart(2, '0');\nconst nowMsk = `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} МСК`;\n\nconst prompt = `Ты извлекаешь факты из OCR-текста PDF-документа для ведущего инженера сервисной службы ЗАО «СММ» <OWNER> ЗАО «СММ» производит, монтирует, обслуживает краны и продаёт запчасти.\n\nПравила:\n- Используй ТОЛЬКО текст документа ниже. Ничего не додумывай; если поля нет в тексте — пустая строка или пустой массив.\n- Направление: если документ на бланке ЗАО «СММ» и имеет исходящий номер («Исх. №»), он ИСХОДЯЩИЙ от ЗАО «СММ», а ЗАО «СММ» — отправитель. Тогда сроки, обращённые к адресату, — обязанности адресата, а не ЗАО «СММ».\n- Справка об организациях: ООО «ТТН» — дочерняя компания ООО «Новотранс Актив» (домен novotrans.com); это не опечатка OCR.\n- Даты и номера пиши как в документе. Не предполагай опечаток, если текст читается однозначно.\n- Поле quote — дословный фрагмент OCR-текста (10–200 символов), подтверждающий факт. Не перефразируй цитаты.\n- Не давай советов, оценок рисков и рекомендаций: только факты.\n- Сейчас: ${nowMsk}. Документ может быть датирован сегодняшним днём — это не ошибка.\n\nОтветь СТРОГО одним JSON-объектом без markdown:\n{\n  \"doc_type\": \"письмо | служебная записка | акт | претензия | счёт | договор | протокол | иное\",\n  \"direction\": \"исходящий от ЗАО СММ | входящий в ЗАО СММ | внутренний ЗАО СММ | не определено\",\n  \"number\": \"номер документа\",\n  \"date\": \"ДД.ММ.ГГГГ\",\n  \"sender\": { \"org\": \"\", \"person\": \"\", \"position\": \"\" },\n  \"recipient\": { \"org\": \"\", \"person\": \"\", \"position\": \"\" },\n  \"executor\": \"исполнитель документа, если указан\",\n  \"subject\": \"предмет документа одной фразой\",\n  \"summary\": [\"факт 1\", \"факт 2\", \"до 4 фактов\"],\n  \"equipment\": [\"тип и заводской номер оборудования\"],\n  \"references\": [\"упомянутые письма, договоры, пункты, РЭ\"],\n  \"deadlines\": [{ \"who\": \"кто должен\", \"what\": \"что сделать\", \"due\": \"ДД.ММ.ГГГГ ЧЧ:ММ или ДД.ММ.ГГГГ\", \"consequence\": \"что будет при невыполнении, если указано\", \"quote\": \"дословная цитата\" }],\n  \"periods\": [{ \"what\": \"что происходит\", \"from\": \"ДД.ММ.ГГГГ\", \"to\": \"ДД.ММ.ГГГГ\", \"quote\": \"дословная цитата\" }],\n  \"mentions_me\": \"да, если упомянут <OWNER>; иначе нет\",\n  \"ocr_quality\": \"хорошее | среднее | плохое\",\n  \"unreadable\": [\"что не удалось прочитать\"]\n}\n\nКонтекст письма (для справки, не источник фактов документа):\n- Отправитель письма: ${meta.fromName || ''}\n- Тема письма: ${meta.subject || ''}\n\nТекст документа после OCR:\n${trimmed || '[OCR-текст пустой или не распознан]'}${kb.contextBlock ? '\\n\\nСправочный контекст базы знаний (при противоречии приоритет у документа; факты из него в JSON не переносить):' + kb.contextBlock : ''}`;\n\nreturn {\n  json: {\n    models: ['deepseek/deepseek-v4-pro', 'qwen/qwen3-next-80b-a3b-instruct'],\n    messages: [{ role: 'user', content: prompt }],\n    temperature: 0.1,\n    max_tokens: 8000,\n    reasoning: { enabled: false },\n    response_format: { type: 'json_object' },\n    provider: { zdr: true, data_collection: 'deny', allow_fallbacks: true },\n    passthrough: p,\n    kbDegraded: Boolean(kb.kbDegraded),\n    kbSources: Array.isArray(kb.kbSources) ? kb.kbSources : [],\n  },\n};\n"
+      },
+      "id": "6ce559f0-ddcc-4b7b-8d89-1a440b814cf9",
+      "name": "Code: Build PDF Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5088,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  models: $json.models,\n  messages: $json.messages,\n  temperature: $json.temperature,\n  max_tokens: $json.max_tokens,\n  reasoning: $json.reasoning,\n  provider: $json.provider\n} }}",
+        "options": {
+          "proxy": "={{ $env.HTTP_PROXY_URL || 'http://<PROXY_HOST>:<PORT>' }}",
+          "timeout": 120000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 4000
+            }
+          }
+        }
+      },
+      "id": "7a041d5e-72d2-46a9-a771-bf28f84bb97e",
+      "name": "LLM: OpenRouter Chat PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        5328,
+        944
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "<CREDENTIAL_ID>",
+          "name": "<CREDENTIAL_NAME>"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// [2/2] Итог по PDF: факты от LLM (строгий JSON) + проверка кодом (цитаты, расхождения, сроки по МСК, роль)\nconst PREFIX = String($workflow.name || '').endsWith('-test') ? '[TEST] ' : '';\nconst MY_NAMES = /кайгородцев/i;\nconst MY_EMAILS = ['user@company.example'];\n// Группы организаций: дочерние ↔ материнские, домены (править здесь)\nconst ORG_GROUPS = [\n  { label: 'ООО «ТТН» (дочерняя компания «Новотранс Актив»)', re: /ттн|новотранс|novotrans/i, domains: ['novotrans.com'] },\n  { label: 'ЗАО «СММ»', re: /смм|smm/i, domains: ['company.example'], own: true },\n  { label: 'АО «ТМТП»', re: /тмтп|туапсинск/i, domains: ['tmtp.ru', 'tmpt.ru'] },\n  { label: 'АО «ППК»', re: /ппк|port\\.?\\s*one|перв\\S*\\s+портов/i, domains: ['port.one'] },\n  { label: 'ПАО «НМТП»', re: /нмтп|новороссийск/i, domains: ['nmtp.info', 'ncsp.com', 'flotnmtp.ru'] },\n  { label: 'АО «ММТП»', re: /ммтп|мурманск/i, domains: ['mmtp.ru', 'port-mmtp.ru'] },\n  { label: 'АО «Морской порт Санкт-Петербург»', re: /морск\\S*\\s+порт\\S*\\s+санкт|seaport/i, domains: ['port.example'] },\n  { label: 'БазисПорт', re: /базис\\s*-?\\s*порт|рыбн\\S*\\s+порт/i, domains: ['port2.example', 'seafishport.ru'] },\n];\nconst groupOf = (s) => ORG_GROUPS.find((g) => g.re.test(String(s || '')));\nconst groupOfDomain = (dom) => ORG_GROUPS.find((g) => g.domains.includes(String(dom || '').toLowerCase()));\n\nconst base = $('Code: Build PDF Prompt').item.json;\nconst p = base.passthrough || {};\nconst ctx = p.pdfCtx || {};\nconst resp = $json;\nconst esc = (s) => String(s ?? '').replace(/&/g, '&' + 'amp;').replace(/</g, '<' + 'lt;').replace(/>/g, '>' + 'gt;');\nconst ocr = String(p.ocrText || '');\n\n// ---------- нечёткий поиск цитат ----------\nconst norm = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();\nconst ocrNorm = norm(ocr);\nconst ocrTokens = new Set(ocrNorm.split(' '));\nfunction quoteCheck(q) {\n  const n = norm(q);\n  if (!n) return 'none';\n  if (ocrNorm.includes(n)) return 'exact';\n  const toks = n.split(' ').filter((t) => t.length >= 3);\n  if (!toks.length) return 'none';\n  const hit = toks.filter((t) => ocrTokens.has(t) || [...ocrTokens].some((o) => o.length >= 4 && (o.startsWith(t.slice(0, 5)) || t.startsWith(o.slice(0, 5))))).length;\n  const ratio = hit / toks.length;\n  return ratio >= 0.85 ? 'fuzzy' : ratio >= 0.5 ? 'weak' : 'missing';\n}\nconst QMARK = { exact: '✓', fuzzy: '≈', weak: '⚠️ цитата подтверждается частично', missing: '⚠️ цитата НЕ найдена в тексте документа', none: '⚠️ без цитаты' };\n\n// ---------- время МСК ----------\nconst MSK = 3 * 3600 * 1000;\nconst nowMs = Date.now();\nfunction parseRuDate(s) {\n  const str = String(s || '');\n  const m = str.match(/(\\d{1,2})\\.(\\d{1,2})\\.(\\d{2,4})/);\n  if (!m) return null;\n  let y = Number(m[3]); if (y < 100) y += 2000;\n  let hh = 23, mm = 59, hasTime = false;\n  const tm = (str.replace(m[0], ' ').match(/(\\d{1,2}):(\\d{2})/));\n  if (tm) { hh = Number(tm[1]); mm = Number(tm[2]); hasTime = true; }\n  const utc = Date.UTC(y, Number(m[2]) - 1, Number(m[1]), hh, mm) - MSK;\n  return { ms: utc, hasTime };\n}\nfunction dayIndex(ms) { return Math.floor((ms + MSK) / 86400000); }\nfunction dueStatus(s) {\n  const d = parseRuDate(s);\n  if (!d) return { text: 'срок не распознан', level: 0 };\n  const diffH = (d.ms - nowMs) / 3600000;\n  const dd = dayIndex(d.ms) - dayIndex(nowMs);\n  if (diffH < 0) {\n    const ago = -diffH < 24 ? `${Math.max(1, Math.round(-diffH))} ч назад` : `${Math.round(-diffH / 24)} дн. назад`;\n    return { text: `⛔ срок истёк (${ago})`, level: 3, past: true };\n  }\n  if (dd === 0) return { text: `⚠️ сегодня${d.hasTime ? '' : ' (до конца дня)'}, осталось ~${Math.max(1, Math.round(diffH))} ч`, level: 3 };\n  if (dd === 1) return { text: '⚠️ завтра', level: 2 };\n  return { text: `через ${dd} дн.`, level: dd <= 3 ? 2 : 1 };\n}\nfunction periodStatus(from, to) {\n  const a = parseRuDate(from); const b = parseRuDate(to);\n  if (!a) return '';\n  const da = dayIndex(a.ms) - dayIndex(nowMs);\n  if (da > 0) return `начало через ${da} дн.`;\n  if (b && dayIndex(b.ms) < dayIndex(nowMs)) return 'период завершён';\n  return 'идёт сейчас';\n}\n\n// ---------- разбор ответа ----------\nconst content = resp?.choices?.[0]?.message?.content;\nlet d = null;\nif (typeof content === 'string' && content.trim()) {\n  try { const m = content.match(/\\{[\\s\\S]*\\}/); if (m) d = JSON.parse(m[0]); } catch (e) { d = null; }\n}\n\nlet text;\nlet finalUrgency = '';\nif (!d) {\n  const err = typeof content === 'string' && content.trim()\n    ? 'модель вернула не JSON'\n    : esc(JSON.stringify(resp?.error || resp?.choices?.[0]?.finish_reason || resp || {}).slice(0, 300));\n  text = `⚠️ <b>[2/2] Вложение не проанализировано</b>\\nФайл: ${esc(p.originalPdfFileName || '')}\\nПричина: ошибка LLM — ${err}\\n<i>Ориентируйтесь на предварительное сообщение [1/2] и откройте PDF вручную.</i>`;\n} else {\n  const arr = (v) => (Array.isArray(v) ? v : (v ? [v] : [])).filter(Boolean);\n  const party = (x = {}) => {\n    const g = groupOf(x.org);\n    const org = g && !g.own ? g.label : (x.org || '');\n    return [org, [x.position, x.person].filter(Boolean).join(' ')].filter(Boolean).join(', ');\n  };\n  const outgoing = /исходящ/i.test(d.direction || '') || (groupOf(d.sender?.org)?.own && !groupOf(d.recipient?.org)?.own);\n  const incoming = !outgoing && /входящ/i.test(d.direction || '');\n\n  // --- расхождения ---\n  const issues = [];\n  const notes = [];\n  const fn = String(p.originalPdfFileName || '');\n  const fnHuman = fn.replace(/_/g, ' ');\n  const fnNum = fn.match(/(?:^|\\D)(\\d{2})[_\\/](\\d{3,5})(?=\\D)/);\n  if (fnNum && d.number) {\n    const docNum = String(d.number).replace(/\\s/g, '');\n    if (!docNum.includes(`${fnNum[1]}/${fnNum[2]}`)) issues.push(`номер в имени файла ${fnNum[1]}/${fnNum[2]}, в документе ${d.number}`);\n  }\n  const fnDate = fn.match(/(\\d{2})[_.](\\d{2})[_.](\\d{4})/);\n  if (fnDate && d.date) {\n    const fd = `${fnDate[1]}.${fnDate[2]}.${fnDate[3]}`;\n    if (!String(d.date).includes(fd)) issues.push(`дата в имени файла ${fd}, в документе ${d.date}`);\n  }\n  const subjNum = String(ctx.subject || '').match(/(\\d{2})\\/(\\d{3,5})/);\n  if (subjNum && d.number && !String(d.number).replace(/\\s/g, '').includes(`${subjNum[1]}/${subjNum[2]}`)) {\n    issues.push(`в теме письма номер ${subjNum[0]}, в документе ${d.number}`);\n  }\n  const recG = groupOf(d.recipient?.org);\n  const fnG = groupOf(fnHuman);\n  if (recG && fnG && recG !== fnG && !fnG.own) issues.push(`в имени файла организация «${fnG.label}», в документе адресат «${recG.label}»`);\n  else if (recG && fnG === recG && !recG.own) {\n    const core = norm(d.recipient?.org || '').replace(/^(ооо|зао|пао|ао)\\s+/, '');\n    if (core && !norm(fnHuman).includes(core)) {\n      notes.push(/новотранс/i.test(fnHuman) && /ттн/i.test(d.recipient?.org || '')\n        ? 'в имени файла указана материнская компания «Новотранс Актив», адресат — её дочерняя ООО «ТТН»; это не расхождение'\n        : `в имени файла другое название той же группы (${recG.label})`);\n    }\n  }\n  const ocrEmails = [...new Set((ocr.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}/gi) || []).map((e) => e.toLowerCase()))];\n  for (const e of ocrEmails) {\n    const dg = groupOfDomain(e.split('@')[1]);\n    if (dg && recG && !dg.own && dg !== recG) issues.push(`e-mail ${e} относится к «${dg.label}», а адресат — «${recG.label}»`);\n  }\n\n  // --- сроки ---\n  let maxOurs = 0; let maxTheirs = 0; let theirsPast = false; let unverified = false;\n  const isOurs = (who) => {\n    const w = String(who || '');\n    if (MY_NAMES.test(w)) return true;\n    const g = groupOf(w);\n    if (g) return Boolean(g.own);\n    return incoming; // кто не указан: во входящем — мы, в исходящем — адресат\n  };\n  const dlLines = arr(d.deadlines).slice(0, 5).map((x) => {\n    const st = dueStatus(x.due);\n    const ours = isOurs(x.who);\n    const q = quoteCheck(x.quote);\n    if (q === 'missing' || q === 'none') unverified = true;\n    if (ours) maxOurs = Math.max(maxOurs, st.level); else { maxTheirs = Math.max(maxTheirs, st.level); if (st.past) theirsPast = true; }\n    const whoTxt = groupOf(x.who) && !groupOf(x.who).own ? groupOf(x.who).label : (x.who || '?');\n    return [\n      `• <b>${esc(x.due || '?')}</b> — ${st.text}`,\n      `  Кто: ${esc(whoTxt)}${ours ? ' (наша сторона)' : ' (другая сторона)'}; что: ${esc(x.what || '')}`,\n      x.consequence ? `  Последствие: ${esc(x.consequence)}` : null,\n      x.quote ? `  ${QMARK[q]} «${esc(String(x.quote).slice(0, 120))}»` : `  ${QMARK.none}`,\n    ].filter(Boolean).join('\\n');\n  });\n  const perLines = arr(d.periods).slice(0, 3).map((x) => {\n    const q = quoteCheck(x.quote);\n    const st = periodStatus(x.from, x.to);\n    return `• ${esc(x.what || '')}: ${esc(x.from || '?')} – ${esc(x.to || '?')}${st ? ` (${st})` : ''} ${QMARK[q] === '✓' ? '✓' : QMARK[q]}`;\n  });\n\n  // --- итоговая срочность (для меня) ---\n  if (maxOurs >= 3) finalUrgency = 'Высокая';\n  else if (maxOurs === 2 || maxTheirs >= 3) finalUrgency = 'Средняя';\n  else finalUrgency = 'Низкая';\n\n  // --- роль (факты) ---\n  const roleFacts = [];\n  if (outgoing) roleFacts.push(`документ исходящий от ЗАО «СММ»${d.executor ? `, исполнитель ${d.executor}` : ''}`);\n  else if (incoming) roleFacts.push('документ входящий в ЗАО «СММ»');\n  if (ctx.isSelfForward) roleFacts.push('письмо переслано вами себе');\n  else if (ctx.myInTo) roleFacts.push('вы в «Кому»');\n  else if (ctx.myInCc) roleFacts.push('вы в копии');\n  const fwd = String(ctx.forwardedText || '');\n  if (ctx.isSelfForward) {\n    const inOrig = MY_EMAILS.some((e) => fwd.toLowerCase().includes(e)) || MY_NAMES.test(fwd.split(/\\n\\s*\\n/).slice(0, 8).join('\\n'));\n    roleFacts.push(inOrig ? 'вы среди адресатов исходного письма' : (/служб/i.test(fwd) ? 'исходное письмо адресовано в копию «Сервисная служба»: проверьте, входите ли вы в группу' : 'вас нет среди явных адресатов исходного письма'));\n  }\n  const mentionsMe = /^да/i.test(String(d.mentions_me || '')) && MY_NAMES.test(ocr);\n  if (mentionsMe) roleFacts.push('вы упомянуты в документе');\n\n  // --- рекомендация (отдельно от фактов) ---\n  let reco;\n  if (maxOurs >= 2) reco = 'Срок на нашей стороне — проверить, кто исполняет, и подготовить ответ до указанного срока.';\n  else if (outgoing && theirsPast) reco = `Срок ответа другой стороны истёк — уточнить${d.executor ? ` у исполнителя (${d.executor})` : ''}, получен ли ответ.`;\n  else if (outgoing && maxTheirs >= 1) reco = 'Держать на контроле срок ответа другой стороны.';\n  else reco = 'Прямого поручения вам не выявлено.';\n\n  const facts = [\n    `📄 <b>Документ:</b> ${esc(d.doc_type || '?')}${d.number ? ` № ${esc(d.number)}` : ''}${d.date ? ` от ${esc(d.date)}` : ''}`,\n    `↔️ <b>Направление:</b> ${esc(d.direction || 'не определено')}`,\n    `📤 <b>Отправитель:</b> ${esc(party(d.sender) || '—')}`,\n    `📥 <b>Адресат:</b> ${esc(party(d.recipient) || '—')}`,\n    d.subject ? `📌 <b>Предмет:</b> ${esc(d.subject)}` : null,\n    arr(d.summary).length ? '\\n<b>Суть:</b>\\n' + arr(d.summary).slice(0, 3).map((s) => `• ${esc(s)}`).join('\\n') : null,\n    arr(d.equipment).length ? `🏗 <b>Оборудование:</b> ${esc(arr(d.equipment).join('; '))}` : null,\n    arr(d.references).length ? `🔗 <b>Ссылки:</b> ${esc(arr(d.references).slice(0, 3).join('; '))}${arr(d.references).length > 3 ? `; и ещё ${arr(d.references).length - 3}` : ''}` : null,\n    dlLines.length ? '\\n⏰ <b>Сроки и последствия:</b>\\n' + dlLines.join('\\n') : null,\n    perLines.length ? '\\n📅 <b>Периоды:</b>\\n' + perLines.join('\\n') : null,\n    issues.length ? '\\n❗ <b>Расхождения:</b>\\n' + issues.map((s) => `• ${esc(s)}`).join('\\n') : null,\n    notes.length ? 'ℹ️ ' + notes.map(esc).join('; ') : null,\n    '',\n    `⚡ <b>Итоговая срочность:</b> ${finalUrgency}${unverified ? ' (есть срок без подтверждающей цитаты — проверьте PDF)' : ''}`,\n    `👤 <b>Ваша роль:</b> ${esc(roleFacts.join('; ') || 'не определена')}`,\n    `💡 <b>Рекомендация:</b> ${esc(reco)}`,\n    /плох/i.test(d.ocr_quality || '') || arr(d.unreadable).length\n      ? `\\n🔍 Качество OCR: ${esc(d.ocr_quality || '?')}${arr(d.unreadable).length ? `; не прочитано: ${esc(arr(d.unreadable).join('; '))}` : ''}` : null,\n  ].filter((l) => l !== null);\n  text = `<b>[2/2] Итог по вложению</b>\\n${facts.join('\\n')}`;\n}\n\nconst KBT = { email: 'письмо', ocr: 'вложение', ocr_pdf: 'вложение' };\nconst kbSrc = Array.isArray(base.kbSources) ? base.kbSources : [];\nif (!base.kbDegraded) text += kbSrc.length ? '\\n\\n📚 <b>Из базы знаний:</b>\\n' + kbSrc.slice(0, 3).map((s, i) => `- [${i + 1}] [${KBT[s.type] || s.type}] ${esc(s.name)}${s.date ? ' (' + esc(s.date) + ')' : ''}${s.snippet ? '\\n   ' + esc(s.snippet) : ''}${s.exact ? ' — точное совпадение по крану/организации' : ''}`).join('\\n') : '\\n\\n📚 <b>База знаний:</b> совпадений нет';\nif (base.kbDegraded) text += '\\n\\n⚠️ <i>База знаний недоступна — анализ без контекста</i>';\nif ((p.oversizedSkipped || []).length) text += `\\n\\n⚠️ Пропущены большие файлы (>30 МБ): ${esc(p.oversizedSkipped.join(', '))}`;\ntext = PREFIX + text;\n\nreturn {\n  json: {\n    tgPdfText: text,\n    finalUrgency,\n    passthrough: {\n      ocrIndex: {\n        text: String(p.ocrText || '').slice(0, 20000),\n        source_type: 'ocr_pdf',\n        source_uid: `ocr-${ctx.messageId || p.threadId}-${p.originalPdfFileName || 'file'}`,\n        thread_id: p.threadId || '',\n        source_name: `OCR: ${p.originalPdfFileName || 'document.pdf'}`,\n        org: ctx.fromOrg || '',\n        orgs: [ctx.fromOrg].filter((o) => o && !/СММ/.test(o)),\n        equipment: p.ocrEquipment || [],\n        date: new Date().toISOString(),\n        access_level: 'service_dept',\n      },\n      paths: p.paths,\n    },\n  },\n};\n"
+      },
+      "id": "985b7042-8229-40eb-b9c0-32bb9423993d",
+      "name": "Code: Render PDF Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5568,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "WzedjxFjEm3Vzwj4",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/WzedjxFjEm3Vzwj4",
+          "cachedResultName": "TG: Notify v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "text": "={{ $json.tgPdfText }}",
+            "parse_mode": "HTML",
+            "passthrough": "={{ $json.passthrough }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "parse_mode",
+              "displayName": "parse_mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "468a3101-cad3-4942-97b7-198b1ac45574",
+      "name": "TG: Send PDF",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        5808,
+        944
+      ],
+      "notes": "Привязать к sub-workflow «TG: Notify v2»"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Восстановление контекста после вызова sub-workflow (контракт: sub возвращает passthrough и binary)\nconst p = $json.passthrough || {};\nreturn { json: { ...p, _subResult: { sent: $json.sent, indexed: $json.indexed, parts: $json.parts } }, binary: $binary };\n"
+      },
+      "id": "c178f9ad-f6e1-45c0-8400-022b6a038c70",
+      "name": "Code: Restore PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6048,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "9vhBodNEvZs0for3",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/9vhBodNEvZs0for3",
+          "cachedResultName": "KB: Index v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "text": "={{ $json.ocrIndex.text }}",
+            "source_type": "={{ $json.ocrIndex.source_type }}",
+            "source_uid": "={{ $json.ocrIndex.source_uid }}",
+            "source_name": "={{ $json.ocrIndex.source_name }}",
+            "org": "={{ $json.ocrIndex.org }}",
+            "orgs": "={{ $json.ocrIndex.orgs }}",
+            "equipment": "={{ $json.ocrIndex.equipment }}",
+            "date": "={{ $json.ocrIndex.date }}",
+            "access_level": "={{ $json.ocrIndex.access_level }}",
+            "thread_id": "={{ $json.ocrIndex.thread_id }}",
+            "passthrough": "={{ { paths: $json.paths } }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "source_type",
+              "displayName": "source_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "source_uid",
+              "displayName": "source_uid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "source_name",
+              "displayName": "source_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "org",
+              "displayName": "org",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "orgs",
+              "displayName": "orgs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "equipment",
+              "displayName": "equipment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            },
+            {
+              "id": "date",
+              "displayName": "date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "access_level",
+              "displayName": "access_level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "thread_id",
+              "displayName": "thread_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "685c2898-3edb-4ede-8b6f-69eeda9cd42a",
+      "name": "KB: Index OCR",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        6288,
+        944
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Привязать к sub-workflow «KB: Index v2»"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Восстановление контекста после вызова sub-workflow (контракт: sub возвращает passthrough и binary)\nconst p = $json.passthrough || {};\nreturn { json: { ...p, _subResult: { sent: $json.sent, indexed: $json.indexed, parts: $json.parts } }, binary: $binary };\n"
+      },
+      "id": "19287e44-772a-45d3-8efc-2e16d5b60ea5",
+      "name": "Code: Restore After Index",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6528,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const PREFIX = String($workflow.name || '').endsWith('-test') ? '[TEST] ' : '';\nconst esc = (s) => String(s ?? '').replace(/&/g, '&' + 'amp;').replace(/</g, '<' + 'lt;').replace(/>/g, '>' + 'gt;');\nlet reason;\nif ($json.pickError) reason = $json.pickError;\nelse if ($json.ocrFailed) reason = $json.ocrError || `код выхода ${$json.ocrExitCode}`;\nelse reason = `OCR распознал слишком мало текста (${$json.ocrTextLength || 0} симв.)`;\nreturn {\n  json: {\n    tgAlertText: `${PREFIX}⚠️ <b>[2/2] Вложение не проанализировано</b>\\nФайл: ${esc($json.originalPdfFileName || '')}\\nПисьмо: ${esc($json.pdfCtx?.subject || '')}\\nПричина: ${esc(reason)}\\n<i>Итоговых срочности и роли нет — ориентируйтесь на предварительное сообщение [1/2] и откройте PDF вручную.</i>`,\n    passthrough: { paths: $json.paths || {} },\n  },\n};\n"
+      },
+      "id": "265137fb-fe7d-4bad-99d8-d523d274da3c",
+      "name": "Code: OCR Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3888,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "WzedjxFjEm3Vzwj4",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/WzedjxFjEm3Vzwj4",
+          "cachedResultName": "TG: Notify v2"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "text": "={{ $json.tgAlertText }}",
+            "parse_mode": "HTML",
+            "passthrough": "={{ $json.passthrough }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "text",
+              "displayName": "text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "parse_mode",
+              "displayName": "parse_mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "passthrough",
+              "displayName": "passthrough",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "object"
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "30144fe1-674a-4fcd-aa7c-36d528689e7d",
+      "name": "TG: Send OCR Alert",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        4128,
+        1200
+      ],
+      "notes": "Привязать к sub-workflow «TG: Notify v2»"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Восстановление контекста после вызова sub-workflow (контракт: sub возвращает passthrough и binary)\nconst p = $json.passthrough || {};\nreturn { json: { ...p, _subResult: { sent: $json.sent, indexed: $json.indexed, parts: $json.parts } }, binary: $binary };\n"
+      },
+      "id": "025d76ac-c2b5-4c1b-bbf6-602c93b262ac",
+      "name": "Code: Restore Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4368,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=rm -f \"{{ $json.paths.ocrInputPath }}\" \"{{ $json.paths.ocrOutputTxtPath }}\" \"{{ $json.paths.ocrOutputPdfPath }}\""
+      },
+      "id": "82dceb02-4ac6-4fdf-a72b-c89abfb65875",
+      "name": "Cleanup OCR Files",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        6848,
+        1072
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Удаление временных файлов после обработки. Дополнительно есть cron-очистка старше 24 ч"
+    },
+    {
+      "parameters": {
+        "content": "# Email → Анализ → Telegram v2\n\n## Перед запуском (обязательно)\n1. Импортируйте сначала sub-workflows: **KB: Retrieve v2**, **KB: Index v2**, **TG: Notify v2**, затем этот.\n2. Привяжите 8 узлов вызова (Execute Workflow) к sub-workflows по имени — у них заметки `notes`.\n3. Задайте env-переменные на хосте n8n:\n   - `TG_BOT_TOKEN` — НОВЫЙ токен бота (старый скомпрометирован и отозван)\n   - `TG_CHAT_ID` — ваш chat_id (был <CHAT_ID>)\n   - `HTTP_PROXY_URL` — напр. http://<PROXY_HOST>:<PORT>\n   - `OCR_INBOX`, `OCR_OUTBOX` — по умолчанию /srv/ocr/inbox и /srv/ocr/outbox\n4. Credentials подтянутся по ID: IMAP account, Header Auth account (OpenRouter). Если импорт на другом инстансе — перепривяжите.\n\n## Что изменилось относительно старого workflow\n- Обрабатываются ВСЕ непрочитанные письма, группировка в треды по References/In-Reply-To\n- Регэкспы с юникодными границами слов — детекция организаций/срочности/темы теперь работает\n- LLM возвращает JSON, шаблон рендерится кодом (срочность — от детектора, не от модели)\n- В OpenRouter уходит только model/messages — переписка не дублируется в теле запроса\n- Анализ LLM больше НЕ индексируется в KB (самоотравление); письма и OCR — с полями equipment/orgs массивами\n- TG-отправка — единый sub-workflow: санитайз, разбиение с балансировкой тегов, rate limit\n- OCR: --skip-text, timeout 600, проверка кода выхода, алерты при сбоях, все PDF (не только первый)\n\n## Поведение\n- Письмо без целевых PDF → одно сообщение\n- Письмо с целевыми PDF → [1/2] Письмо + [2/2] PDF на каждый файл\n- Дедуп по messageId в staticData — повторный запуск не шлёт дубли\n- При недоступной KB в сообщении будет пометка «База знаний недоступна»\n",
+        "height": 800,
+        "width": 880,
+        "color": 5
+      },
+      "id": "d0515f79-e481-4bcd-965e-ec2e38b53e25",
+      "name": "Sticky: Обзор",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Справочники\nСписки доменов, организаций, целевых отправителей OCR и маркеров тем — в узле **Code: Parse Email**, блок CONFIG в начале кода. Мой email исключён из targetOcrEmails — свои письма вообще не обрабатываются (фильтр own_message в Dedup & Prefilter).",
+        "height": 248,
+        "width": 460,
+        "color": 4
+      },
+      "id": "b281717b-ce1c-41e7-b906-45f0e7068eb9",
+      "name": "Sticky: Справочники",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        288,
+        1104
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## OCR-ветка: переходный вариант\n`Execute Command: OCR` по-прежнему вызывает `docker run` → у контейнера n8n есть доступ к Docker-сокету = root на хосте.\n**Целевое состояние:** отдельный HTTP-микросерис (FastAPI + ocrmypdf) в своём контейнере, n8n дёргает его по HTTP, Docker-сокет у n8n убрать. Заменяется узлами Write→Execute→Read на один HTTP Request.\nВыходной PDF с текстовым слоем сейчас удаляется Cleanup — если нужен, прикрепляйте его в TG как документ (sendDocument) до Cleanup.\n\n**Fallback OCR:** при sidecar <200 символов первый запуск повторяется с `--force-ocr`; общий таймаут 600 с и лимиты CPU сохраняются.",
+        "height": 300,
+        "width": 640,
+        "color": 7
+      },
+      "id": "8232048b-a54f-49d9-b6bb-5982e08b5241",
+      "name": "Sticky: OCR TODO",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2784,
+        1360
+      ]
+    },
+    {
+      "id": "fc4b8718-78f1-4438-bf6b-ab9895831691",
+      "name": "IF: PDF Picked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2568,
+        1250
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "1d7a8836-f634-4e77-94f1-c04d60997fcf",
+              "leftValue": "={{ !$json.pickError }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "7b90a32f-2552-4a15-8e6a-48a185112f31",
+      "name": "Execute Command: OCR Force Fallback",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        4608,
+        1200
+      ],
+      "parameters": {
+        "command": "=rm -f \"{{ $json.paths.ocrOutputPdfPath }}\" \"{{ $json.paths.ocrOutputTxtPath }}\" && timeout 600 docker run --rm -u 1000:1000 -v {{ $env.OCR_INBOX || '/srv/ocr/inbox' }}:/input -v {{ $env.OCR_OUTBOX || '/srv/ocr/outbox' }}:/output ocrmypdf-rus-ocrmypdf --force-ocr --rotate-pages --deskew -l rus+eng --tesseract-timeout 120 --optimize 0 --jobs 2 --sidecar \"/output/{{ $json.sidecarFileName }}\" \"/input/{{ $json.pdfFileName }}\" \"/output/{{ $json.pdfFileName }}\"; echo \"OCR_EXIT:$?\""
+      }
+    },
+    {
+      "id": "a29ab86a-3e03-4f34-b448-42dcc27e6a78",
+      "name": "Code: Check OCR Fallback Exit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4848,
+        1200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Читаем код второго OCR-запуска из stdout.\nconst stdout = String($json.stdout || '');\nconst stderr = String($json.stderr || '');\nconst m = stdout.match(/OCR_EXIT:(\\d+)/);\nconst code = m ? Number(m[1]) : -1;\nlet reason = '';\nif (code === 124) reason = 'таймаут 600 c при повторном OCR';\nelse if (code !== 0) reason = (stderr || stdout).slice(-300).trim() || 'ошибка повторного OCR (код ' + code + ')';\nreturn {\n  json: { ...$('Code: Prepare OCR Paths').item.json, ocrExitCode: code, ocrFailed: code !== 0, ocrError: reason, ocrFallbackUsed: true },\n  binary: $binary,\n};"
+      }
+    },
+    {
+      "id": "6a87b778-9a3d-47bc-a96e-1acbebbb1cb4",
+      "name": "IF: OCR Fallback OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        5088,
+        1200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "08c81b1b-df76-4f73-8395-ed79d0cbab42",
+              "leftValue": "={{ $json.ocrFailed === false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a644c031-48d4-4f08-8209-6ab3df727e96",
+      "name": "Read OCR Fallback TXT",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        5328,
+        1200
+      ],
+      "parameters": {
+        "fileSelector": "={{ $json.paths.ocrOutputTxtPath }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "9f43daca-f44f-4e8e-95f4-03ef748df409",
+      "name": "Code: Decode OCR Fallback TXT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5568,
+        1200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const buffer = await this.helpers.getBinaryDataBuffer($itemIndex, 'data');\nconst ocrText = buffer.toString('utf8').trim();\nreturn {\n  json: { ...$('Code: Check OCR Fallback Exit').item.json, ocrText, ocrTextLength: ocrText.length, ocrFallbackUsed: true },\n  binary: {},\n};"
+      }
+    },
+    {
+      "id": "9c512670-8cdf-450c-b50f-023d84a48f9f",
+      "name": "IF: OCR Fallback Text Enough",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        5808,
+        1200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0136d002-bd89-4b12-a0df-3ac41327b07c",
+              "leftValue": "={{ ($json.ocrTextLength || 0) >= 200 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Email Trigger (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Code: Dedup & Prefilter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Trigger (IMAP) n8n": {
+      "main": [
+        [
+          {
+            "node": "Code: Dedup & Prefilter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Dedup & Prefilter": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Email": {
+      "main": [
+        [
+          {
+            "node": "Code: Group Threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Group Threads": {
+      "main": [
+        [
+          {
+            "node": "Code: Build KB Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build KB Query": {
+      "main": [
+        [
+          {
+            "node": "Call: KB Retrieve",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call: KB Retrieve": {
+      "main": [
+        [
+          {
+            "node": "Code: Build LLM Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build LLM Request": {
+      "main": [
+        [
+          {
+            "node": "LLM: OpenRouter Chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: OpenRouter Chat": {
+      "main": [
+        [
+          {
+            "node": "Code: Validate & Render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Validate & Render": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Target PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Target PDFs": {
+      "main": [
+        [
+          {
+            "node": "Code: Unique Threads",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code: Pick Target PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "TG: Send Main",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Unique Threads": {
+      "main": [
+        [
+          {
+            "node": "TG: Send Main",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TG: Send Main": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore Main",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore Main": {
+      "main": [
+        [
+          {
+            "node": "KB: Index Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Index Email": {
+      "main": [
+        [
+          {
+            "node": "IF: Indexed OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Indexed OK": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Code: Index Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Index Alert": {
+      "main": [
+        [
+          {
+            "node": "TG: Send Index Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare OCR Paths": {
+      "main": [
+        [
+          {
+            "node": "Write OCR Input PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write OCR Input PDF": {
+      "main": [
+        [
+          {
+            "node": "Execute Command: OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Command: OCR": {
+      "main": [
+        [
+          {
+            "node": "Code: Check OCR Exit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Check OCR Exit": {
+      "main": [
+        [
+          {
+            "node": "IF: OCR OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: OCR OK": {
+      "main": [
+        [
+          {
+            "node": "Read OCR Sidecar TXT",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: OCR Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read OCR Sidecar TXT": {
+      "main": [
+        [
+          {
+            "node": "Code: Decode OCR TXT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Decode OCR TXT": {
+      "main": [
+        [
+          {
+            "node": "IF: OCR Text Enough",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: OCR Text Enough": {
+      "main": [
+        [
+          {
+            "node": "Code: Build PDF KB Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute Command: OCR Force Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build PDF KB Query": {
+      "main": [
+        [
+          {
+            "node": "Call: KB Retrieve PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call: KB Retrieve PDF": {
+      "main": [
+        [
+          {
+            "node": "Code: Build PDF Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build PDF Prompt": {
+      "main": [
+        [
+          {
+            "node": "LLM: OpenRouter Chat PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: OpenRouter Chat PDF": {
+      "main": [
+        [
+          {
+            "node": "Code: Render PDF Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Render PDF Message": {
+      "main": [
+        [
+          {
+            "node": "TG: Send PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TG: Send PDF": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore PDF": {
+      "main": [
+        [
+          {
+            "node": "KB: Index OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "KB: Index OCR": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore After Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore After Index": {
+      "main": [
+        [
+          {
+            "node": "Cleanup OCR Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: OCR Alert": {
+      "main": [
+        [
+          {
+            "node": "TG: Send OCR Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TG: Send OCR Alert": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore Alert": {
+      "main": [
+        [
+          {
+            "node": "Cleanup OCR Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Pick Target PDFs": {
+      "main": [
+        [
+          {
+            "node": "IF: PDF Picked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: PDF Picked": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare OCR Paths",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: OCR Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Command: OCR Force Fallback": {
+      "main": [
+        [
+          {
+            "node": "Code: Check OCR Fallback Exit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Check OCR Fallback Exit": {
+      "main": [
+        [
+          {
+            "node": "IF: OCR Fallback OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: OCR Fallback OK": {
+      "main": [
+        [
+          {
+            "node": "Read OCR Fallback TXT",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: OCR Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read OCR Fallback TXT": {
+      "main": [
+        [
+          {
+            "node": "Code: Decode OCR Fallback TXT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Decode OCR Fallback TXT": {
+      "main": [
+        [
+          {
+            "node": "IF: OCR Fallback Text Enough",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: OCR Fallback Text Enough": {
+      "main": [
+        [
+          {
+            "node": "Code: Build PDF KB Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: OCR Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "errorWorkflow": "isnzzvWk6GAE14xX"
+  },
+  "meta": {
+    "note": "sanitized export"
+  }
+}
